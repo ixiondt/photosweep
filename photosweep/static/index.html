@@ -7,6 +7,7 @@
 <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/static/app.css">
 <script src="/static/app.js" defer></script>
+<script src="/static/people.js" defer></script>
 </head>
 <body>
 <a class="skip" href="#main">Skip to the photos</a>
@@ -74,6 +75,7 @@
     </div>
   </div>
   <ul class="grid" id="grid"></ul>
+  <div class="people" id="people" hidden></div>
   <div id="sentinel" aria-hidden="true"></div>
   <div class="empty" id="empty" hidden>
     <p class="empty-title" id="empty-title">Nothing here yet</p>
@@ -124,6 +126,33 @@
     <button class="btn btn-secondary" id="confirm-cancel" type="button">Cancel</button>
     <button class="btn btn-danger" id="confirm-ok" type="button">Move to Deleted files</button>
   </div>
+</dialog>
+
+<dialog id="person-rename" class="panel" aria-labelledby="person-rename-title">
+  <h2 id="person-rename-title">Rename</h2>
+  <form id="person-rename-form">
+    <label class="field-label" for="person-rename-input">Name</label>
+    <input class="field field-text" id="person-rename-input" type="text" maxlength="60" autocomplete="off">
+    <p class="field-msg" id="person-rename-msg" role="alert"></p>
+    <div class="panel-buttons">
+      <button class="btn btn-secondary" id="person-rename-cancel" type="button">Cancel</button>
+      <button class="btn btn-primary" id="person-rename-ok" type="submit">Save name</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="person-remove" class="panel" aria-labelledby="person-remove-title">
+  <h2 id="person-remove-title">Remove <span id="person-remove-name"></span>?</h2>
+  <p>Every face with this name goes back to the unnamed and is grouped again. No photo is changed.</p>
+  <div class="panel-buttons">
+    <button class="btn btn-secondary" id="person-remove-cancel" type="button">Cancel</button>
+    <button class="btn btn-danger" id="person-remove-ok" type="button">Remove person</button>
+  </div>
+</dialog>
+
+<dialog id="face-view" class="face-view" aria-label="The whole photo">
+  <img id="face-view-img" alt="The whole photo">
+  <button class="btn btn-secondary" id="face-view-close" type="button">Close</button>
 </dialog>
 
 <dialog id="nc-dialog" class="panel" aria-labelledby="nc-title">

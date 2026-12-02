@@ -10,7 +10,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import config, reads, signin, writes  # noqa: F401  (config: tests read web.config)
+from . import config, people, reads, signin, writes  # noqa: F401  (config: tests read web.config)
 from .gate import api_error, signed_in
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -85,3 +85,4 @@ app.mount("/static", StaticFiles(directory=STATIC), name="static")
 app.include_router(signin.router)
 app.include_router(reads.router)
 app.include_router(writes.router)
+app.include_router(people.router)

@@ -61,6 +61,41 @@ CREATE TABLE IF NOT EXISTS embed_pairs (
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS embed_pairs_b ON embed_pairs (b);
 
+-- People (faces.py). Ids are never reused: the page caches crops by face id,
+-- and an old group id must find nothing rather than somebody else.
+CREATE TABLE IF NOT EXISTS people (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    name        TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    created_at  TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS face_groups (id INTEGER PRIMARY KEY AUTOINCREMENT);
+CREATE TABLE IF NOT EXISTS faces (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    file_id     INTEGER NOT NULL REFERENCES files (id) ON DELETE CASCADE,
+    x REAL NOT NULL, y REAL NOT NULL, w REAL NOT NULL, h REAL NOT NULL,  -- shares of the picture
+    score       REAL NOT NULL,
+    vec         BLOB NOT NULL,       -- 512 float16, unit length
+    person_id   INTEGER REFERENCES people (id) ON DELETE SET NULL,       -- set by the owner only
+    ignored     INTEGER NOT NULL DEFAULT 0,                              -- the owner does not want it named
+    group_id    INTEGER REFERENCES face_groups (id) ON DELETE SET NULL,  -- unnamed faces that look alike
+    group_rank  INTEGER,             -- 0 = most typical of its group
+    guess_id    INTEGER REFERENCES people (id) ON DELETE SET NULL,
+    guess_sim   REAL,
+    guess_alt   INTEGER REFERENCES people (id) ON DELETE SET NULL,       -- a runner-up nearly as alike
+    UNIQUE (file_id, x, y, w, h)
+);
+CREATE INDEX IF NOT EXISTS faces_person ON faces (person_id);
+CREATE INDEX IF NOT EXISTS faces_group ON faces (group_id, group_rank);
+CREATE INDEX IF NOT EXISTS faces_guess ON faces (guess_id, guess_sim);
+CREATE INDEX IF NOT EXISTS faces_guess_alt ON faces (guess_alt);
+-- "Not them": never guess this person for this face again.
+CREATE TABLE IF NOT EXISTS face_no (
+    face_id     INTEGER NOT NULL REFERENCES faces (id) ON DELETE CASCADE,
+    person_id   INTEGER NOT NULL REFERENCES people (id) ON DELETE CASCADE,
+    PRIMARY KEY (face_id, person_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS face_no_person ON face_no (person_id);
+
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -166,6 +201,9 @@ _ADDED = [
     ("luma_dark", "REAL"),
     ("luma_bright", "REAL"),
     ("year", "INTEGER"),  # years.py: 0 = looked, no date; NULL = not yet
+    # which face models looked at this picture (facenet.VERSION), or
+    # 'unreadable'; NULL = not yet. Only the People service sets it.
+    ("face_scan", "TEXT"),
 ]
 
 
@@ -190,6 +228,7 @@ def _migrate(conn):
     conn.execute("CREATE INDEX IF NOT EXISTS files_unprinted ON files (id) WHERE status='pending' AND dhash IS NULL")
     # the embedding backfill's queue: rows from before the classifier
     conn.execute("CREATE INDEX IF NOT EXISTS files_unembedded ON files (id) WHERE embedding IS NULL")
+    conn.execute("CREATE INDEX IF NOT EXISTS files_unfaced ON files (id) WHERE face_scan IS NULL")
     conn.execute("CREATE INDEX IF NOT EXISTS files_embed_unlinked ON files (id) WHERE embed_linked=0")
 
 

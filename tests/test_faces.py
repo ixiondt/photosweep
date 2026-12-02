@@ -1,0 +1,244 @@
+"""People, the service side: grouping, guessing, and what a scan stores. No
+model is loaded: faces are made-up unit vectors around made-up people."""
+import os
+
+import numpy as np
+import pytest
+
+from photosweep import config, db, facegroup, facenet, faces
+
+DIM = facenet.DIM
+
+
+def person(seed):
+    v = np.random.default_rng(seed).normal(size=DIM)
+    return v / np.linalg.norm(v)
+
+
+def shots(centre, n, alike, seed):
+    """n unit vectors about `alike` similar to each other, around centre."""
+    rng = np.random.default_rng(seed)
+    out = []
+    for _ in range(n):
+        noise = rng.normal(size=DIM)
+        noise -= noise @ centre * centre
+        noise /= np.linalg.norm(noise)
+        out.append(np.sqrt(alike) * centre + np.sqrt(1 - alike) * noise)
+    return np.array(out, np.float32)
+
+
+def look_alike(centre, sim, seed):
+    other = person(seed)
+    other -= other @ centre * centre
+    other /= np.linalg.norm(other)
+    return sim * centre + np.sqrt(1 - sim * sim) * other
+
+
+# ------------------------------------------------------------- grouping ----
+
+def test_two_look_alikes_stay_apart_and_merge_only_below_their_likeness():
+    a = person(1)
+    b = look_alike(a, 0.6, 2)  # shots of a and b: 0.5 alike within, 0.30 between
+    X = np.vstack([shots(a, 60, 0.5, 3), shots(b, 50, 0.5, 4), shots(person(5), 8, 0.5, 6)])
+    got = facegroup.group(X, 0.36, 5)
+    assert [set(g) for g in got] == [set(range(60)), set(range(60, 110)), set(range(110, 118))]
+    assert len(facegroup.group(X, 0.25, 5)) == 2  # the pilot's merge, reproduced
+
+
+def test_one_face_in_between_does_not_chain_two_people():
+    a, b = person(1), person(2)
+    X = np.vstack([shots(a, 20, 0.6, 3), shots(b, 20, 0.6, 4), [(a + b) / np.linalg.norm(a + b)]]).astype(np.float32)
+    got = facegroup.group(X, 0.36, 5)
+    assert len(got) == 2 and not any(set(g) & set(range(20)) and set(g) & set(range(20, 40)) for g in got)
+
+
+def test_halves_that_share_no_near_neighbour_still_join():
+    a = person(1)
+    X = shots(a, 120, 0.5, 3)
+    assert len(facegroup.group(X, 0.36, 5, k=2)) == 1
+
+
+@pytest.mark.parametrize("n", [0, 1, 2])
+def test_tiny_inputs(n):
+    X = shots(person(1), n, 0.9, 2).reshape(n, DIM)
+    assert sum(len(g) for g in facegroup.group(X, 0.36)) == n
+
+
+def test_upright_puts_the_points_on_the_template_and_never_mirrors():
+    turn = np.deg2rad(30)
+    R = np.array([[np.cos(turn), -np.sin(turn)], [np.sin(turn), np.cos(turn)]])
+    moved = facenet.TEMPLATE @ R.T * 3 + [200, 50]
+    M = facenet.upright(moved)
+    assert np.allclose(moved @ M[:, :2].T + M[:, 2], facenet.TEMPLATE, atol=1e-6)
+    flipped = facenet.TEMPLATE * [-1, 1] + [300, 0]
+    assert np.linalg.det(facenet.upright(flipped)[:, :2]) > 0
+    with pytest.raises(ValueError):
+        facenet.upright(np.ones((5, 2)))
+
+
+# -------------------------------------------------------------- service ----
+
+@pytest.fixture
+def lib(tmp_path, monkeypatch):
+    root = tmp_path / "pics"
+    root.mkdir()
+    (root / "x.jpg").write_bytes(b"x")
+    monkeypatch.setattr(config, "PICS_ROOT", str(root))
+    monkeypatch.setattr(config, "FACE_DIR", str(tmp_path / "faces"))
+    monkeypatch.setattr(faces, "_stop", False)
+    conn = db.connect(str(tmp_path / "t.db"))
+    return conn
+
+
+def add_file(conn, rel, status="done", category="photo", kept=0, dhash="00"):
+    return conn.execute("INSERT INTO files (rel, size, mtime, status, category, kept, dhash) VALUES (?,1,'x',?,?,?,?)",
+                        (rel, status, category, kept, dhash)).lastrowid
+
+
+def add_face(conn, vec, rel=None, person_id=None):
+    fid = add_file(conn, rel or f"f{conn.execute('SELECT count(*) FROM files').fetchone()[0]}.jpg")
+    conn.execute("UPDATE files SET face_scan='v' WHERE id=?", (fid,))
+    return conn.execute("INSERT INTO faces (file_id, x, y, w, h, score, vec, person_id) VALUES (?,0,0,.1,.1,.9,?,?)",
+                        (fid, faces.pack(vec), person_id)).lastrowid
+
+
+class FakeNet:
+    def __init__(self, result):
+        self.result, self.asked = result, []
+
+    def faces(self, path):
+        self.asked.append(os.path.basename(path))
+        if isinstance(self.result, Exception):
+            raise self.result
+        return self.result
+
+
+ONE = [{"box": [.1, .1, .2, .2], "score": .9, "vec": person(1), "crop": b"jpeg"}]
+
+
+def test_only_photos_and_kept_pictures_are_scanned(lib):
+    want = [add_file(lib, "a.jpg"), add_file(lib, "b.png", category="screenshot", kept=1),
+            add_file(lib, "c.jpg", status="pending", category=None)]
+    add_file(lib, "d.png", category="screenshot")
+    add_file(lib, "e.jpg", status="deleted")
+    add_file(lib, "f.jpg", status="pending", category=None, dhash=None)
+    assert [r["id"] for r in faces.next_files(lib)] == want
+
+
+def test_a_scanned_picture_stores_its_faces_and_crops_once(lib):
+    fid = add_file(lib, "a.jpg")
+    row = faces.next_files(lib)[0]
+    assert faces.scan_one(lib, FakeNet(ONE), row) == 1
+    face = lib.execute("SELECT * FROM faces").fetchone()
+    assert face["file_id"] == fid and face["person_id"] is None and len(face["vec"]) == 2 * DIM
+    assert open(faces.crop_path(face["id"]), "rb").read() == b"jpeg"
+    assert faces.scan_one(lib, FakeNet(ONE), row) == 0  # already claimed
+    assert lib.execute("SELECT count(*) FROM faces").fetchone()[0] == 1
+    assert faces.next_files(lib) == []
+
+
+def test_an_unreadable_picture_is_tried_once(lib):
+    add_file(lib, "a.jpg")
+    assert faces.scan_one(lib, FakeNet(ValueError("bad")), faces.next_files(lib)[0]) == 0
+    assert faces.next_files(lib) == []
+
+
+def test_a_missing_mount_stops_the_service_and_marks_nothing(lib, monkeypatch, tmp_path):
+    add_file(lib, "a.jpg")
+    (tmp_path / "empty").mkdir()
+    monkeypatch.setattr(config, "PICS_ROOT", str(tmp_path / "empty"))
+    with pytest.raises(RuntimeError):
+        faces.scan_one(lib, FakeNet(FileNotFoundError()), faces.next_files(lib)[0])
+    assert len(faces.next_files(lib)) == 1
+
+
+def test_a_path_outside_the_library_is_never_opened(lib):
+    add_file(lib, "../secret.jpg")
+    net = FakeNet(ONE)
+    faces.scan_one(lib, net, faces.next_files(lib)[0])
+    assert net.asked == []
+
+
+def test_regroup_leaves_named_and_ignored_faces_out_and_never_reuses_an_id(lib):
+    a = [add_face(lib, v) for v in shots(person(1), 6, 0.6, 2)]
+    b = [add_face(lib, v) for v in shots(person(3), 7, 0.6, 4)]
+    assert faces.regroup(lib) == (13, 2) and faces.waiting(lib) == 0
+    old = {r[0] for r in lib.execute("SELECT id FROM face_groups")}
+    lib.execute("UPDATE faces SET ignored=1 WHERE id IN (%s)" % ",".join(map(str, b)))
+    assert faces.regroup(lib) == (6, 1)
+    new = {r[0] for r in lib.execute("SELECT id FROM face_groups")}
+    assert not old & new
+    assert {r[0] for r in lib.execute("SELECT id FROM faces WHERE group_id IS NOT NULL")} == set(a)
+
+
+def test_faces_found_before_a_restart_still_count_as_waiting(lib):
+    for v in shots(person(1), 6, 0.6, 2):
+        add_face(lib, v)
+    assert faces.waiting(lib) == 6  # from the database, not a counter in the process
+    faces.step(lib, FakeNet([]), {"named": "0"})
+    assert faces.waiting(lib) == 0 and lib.execute("SELECT count(*) FROM face_groups").fetchone()[0] == 1
+
+
+def test_guesses_need_the_cut_respect_a_no_and_flag_close_calls(lib):
+    a = person(1)
+    b = look_alike(a, 0.95, 2)
+    for i, name in enumerate(("Ann", "Bea"), 1):
+        lib.execute("INSERT INTO people (id, name, created_at) VALUES (?,?,'x')", (i, name))
+    for v in shots(a, 8, 0.6, 3):
+        add_face(lib, v, person_id=1)
+    for v in shots(b, 8, 0.6, 4):
+        add_face(lib, v, person_id=2)
+    close = add_face(lib, shots(a, 1, 0.6, 5)[0])
+    stranger = add_face(lib, person(99))
+    assert faces.reguess(lib) == 1
+    row = lib.execute("SELECT * FROM faces WHERE id=?", (close,)).fetchone()
+    assert {row["guess_id"], row["guess_alt"]} == {1, 2} and row["person_id"] is None
+    assert lib.execute("SELECT guess_id FROM faces WHERE id=?", (stranger,)).fetchone()[0] is None
+    lib.execute("INSERT INTO face_no VALUES (?,?)", (close, row["guess_id"]))
+    faces.reguess(lib)
+    again = lib.execute("SELECT * FROM faces WHERE id=?", (close,)).fetchone()
+    assert again["guess_id"] == row["guess_alt"] and again["guess_alt"] is None
+
+
+def test_references_are_capped_and_spread(lib, monkeypatch):
+    monkeypatch.setattr(faces, "REFERENCES", 5)
+    lib.execute("INSERT INTO people (id, name, created_at) VALUES (1,'Ann','x')")
+    ids = [add_face(lib, v, person_id=1) for v in shots(person(1), 21, 0.6, 2)]
+    got = [r["id"] for r in faces.references(lib)]
+    assert len(got) == 5 and got[0] == ids[0] and got[-1] == ids[-1]
+
+
+def test_deleted_pictures_lose_their_faces_and_gone_ones_keep_them(lib):
+    for fid, status in ((add_face(lib, person(1)), "deleted"), (add_face(lib, person(2)), "gone")):
+        lib.execute("UPDATE files SET status=? WHERE id=(SELECT file_id FROM faces WHERE id=?)", (status, fid))
+        path = faces.crop_path(fid)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        open(path, "wb").close()
+    assert faces.tidy(lib) == 1
+    left = lib.execute("SELECT id FROM faces").fetchall()
+    assert len(left) == 1 and os.path.exists(faces.crop_path(left[0]["id"]))
+    assert not os.path.exists(faces.crop_path(1))
+
+
+def test_forget_removes_everything_and_lets_a_scan_start_over(lib):
+    fid = add_file(lib, "a.jpg")
+    faces.scan_one(lib, FakeNet(ONE), faces.next_files(lib)[0])
+    lib.execute("INSERT INTO people (name, created_at) VALUES ('Ann','x')")
+    db.set_setting(lib, "paused", "0")
+    assert faces.forget(lib) == 1
+    assert [lib.execute(f"SELECT count(*) FROM {t}").fetchone()[0] for t in ("faces", "people", "face_no")] == [0, 0, 0]
+    assert not os.path.exists(config.FACE_DIR) and [r["id"] for r in faces.next_files(lib)] == [fid]
+    assert db.get_setting(lib, "paused") == "0" and db.verify_audit(lib)[0]
+
+
+def test_paused_means_no_face_work(lib):
+    add_file(lib, "a.jpg")
+    db.set_setting(lib, "paused", "1")
+    net = FakeNet(ONE)
+    assert faces.step(lib, net, {}) is False and net.asked == []
+
+
+def test_the_service_refuses_to_start_unless_switched_on(monkeypatch):
+    monkeypatch.setattr(config, "FACES", False)
+    with pytest.raises(SystemExit):
+        faces.run()

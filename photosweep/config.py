@@ -62,6 +62,20 @@ AUTO_RETRAIN = _env("AUTO_RETRAIN", "1").strip() != "0"
 RETRAIN_MIN_NEW = int(_env("RETRAIN_MIN_NEW", "200"))
 RETRAIN_EVERY_S = int(_env("RETRAIN_EVERY_S", str(24 * 3600)))
 RETRAIN_TIMEOUT_S = int(_env("RETRAIN_TIMEOUT_S", "3600"))
+# People (faces.py): find faces, group them, let the owner name them. It runs as
+# its own process (python -m photosweep.faces) with its own models, and only
+# when FACES (below) is exactly "yes": a face embedding is biometric data.
+FACES_MODELS = _env("FACES_MODELS", os.path.join(DATA_DIR, "models"))
+FACE_DIR = os.path.join(DATA_DIR, "faces")               # a small crop of each face
+FACE_THREADS = max(1, int(_env("FACE_THREADS", str(min(2, os.cpu_count() or 1)))))
+FACE_MIN_SCORE = float(_env("FACE_MIN_SCORE", "0.8"))    # how sure the detector must be
+FACE_MIN_SIZE = float(_env("FACE_MIN_SIZE", "0.03"))     # the box's short side, as a share of the picture
+# Cosine cut-offs, measured on a family library (README, People). Two people who
+# look alike sat at 0.30 on average and merged at a cut of 0.25.
+FACE_GROUP_CUT = float(_env("FACE_GROUP_CUT", "0.36"))
+FACE_GROUP_MIN = max(2, int(_env("FACE_GROUP_MIN", "5")))  # smaller groups are not shown
+FACE_GUESS_CUT = float(_env("FACE_GUESS_CUT", "0.40"))
+FACE_GUESS_MARGIN = float(_env("FACE_GUESS_MARGIN", "0.10"))  # a runner-up this near is a close call
 MODEL_TIMEOUT_S = float(_env("MODEL_TIMEOUT_S", "180"))
 # openai only: how the JSON answer is asked for. "schema" (structured output),
 # "object" (JSON mode) or "none" (the prompt alone), for services that refuse one.
@@ -77,6 +91,7 @@ def _is_yes(value):
 
 
 PHOTOS_LEAVE_THIS_SERVER = _is_yes(_env("PHOTOS_LEAVE_THIS_SERVER", ""))
+FACES = _is_yes(_env("FACES", ""))
 
 NC_BASE = _env("NC_BASE", "")                       # https://cloud.example.com
 NC_USER = _env("NC_USER", "")                       # the Nextcloud user whose files these are
