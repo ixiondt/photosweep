@@ -442,6 +442,11 @@ the page showed, so a regroup while you look costs nothing.
 - **One picture, several people.** Each face is named on its own. Nobody is
   suggested twice in one picture, or where they are already named, and a face
   found twice in one picture within a group is marked *twice in photo*.
+- **Fixing one photo.** Open the whole photo and every face found has a box: tap
+  one to name it, change who it is or say not them. **Add a missed face** draws
+  a box by hand; it counts for that person's photos, and since it has no
+  embedding nothing is learned from it. **Merge into** joins two entries for one
+  person, after saying how many photos hold both.
 - **Ignored faces stay ignored.** A doll or a poster found again is hidden if it
   is very close to the faces you ignored (`FACE_IGNORE_CUT` 0.60, a chosen
   figure, not a measured one) and closer to them than to anyone named. The page

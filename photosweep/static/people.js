@@ -345,7 +345,9 @@ const People = (() => {
       $("person-remove-name").textContent = l.title;
       $("person-remove").showModal();
     });
-    bar.append(seg, button("btn-text", "Review photos to delete", () => openReview({ ...l, kind: "person" })), rename, remove);
+    const merge = button("btn-text", "Merge into\u2026", () => openMerge(l));
+    merge.hidden = !home.data || home.data.people.length < 2;
+    bar.append(seg, merge, button("btn-text", "Review photos to delete", () => openReview({ ...l, kind: "person" })), rename, remove);
     return bar;
   }
 
@@ -374,13 +376,163 @@ const People = (() => {
     return li;
   }
 
-  // The whole photo, with a box on the face asked about (shares of the picture).
-  function viewPhoto(fileId, box) {
-    const b = $("face-view-box");
-    b.hidden = !box;
-    if (box) for (const [side, v] of [["left", box.x], ["top", box.y], ["width", box.w], ["height", box.h]]) b.style[side] = `${100 * v}%`;
+  // The whole photo with a box on every face found: tap one to say who it is,
+  // or draw one the scan missed. Boxes are shares of the picture.
+  const view = { file: 0, faces: [], on: null, drawn: null, drawing: false, from: null, changed: false };
+  const place = (node, b) => { for (const [side, v] of [["left", b.x], ["top", b.y], ["width", b.w], ["height", b.h]]) node.style[side] = `${100 * v}%`; };
+  const NOTE = "Tap a face to say who it is.";
+
+  async function viewPhoto(fileId, box) {
+    Object.assign(view, { file: fileId, faces: [], on: box ? box.id : null, drawn: null, drawing: false, changed: false });
     $("face-view-img").src = `/view/${fileId}`;
+    renderView();
     $("face-view").showModal();
+    await loadView();
+  }
+
+  async function loadView() {
+    const file = view.file;
+    try {
+      const r = await api(`/api/people/photo/${file}`);
+      if (file !== view.file) return;
+      view.faces = r.faces;
+      renderView();
+    } catch (err) { toast(`Could not load the faces: ${err.message}`); }
+  }
+
+  const current = () => view.faces.find((f) => f.id === view.on) || null;
+
+  function renderView() {
+    const boxes = [];
+    for (const f of view.faces) {
+      const b = el("button", `face-box${f.id === view.on ? " on" : ""}`);
+      b.type = "button";
+      const who = f.name || (f.ignored ? "ignored" : "");
+      b.setAttribute("aria-label", `Face: ${who || "no name"}`);
+      b.setAttribute("aria-pressed", String(f.id === view.on));
+      place(b, f);
+      if (who) b.append(el("span", "face-label", who));
+      b.addEventListener("click", () => { Object.assign(view, { on: f.id, drawn: null }); renderView(); });
+      boxes.push(b);
+    }
+    if (view.drawn) { const b = el("span", "face-box"); place(b, view.drawn); boxes.push(b); }
+    $("face-view-boxes").replaceChildren(...boxes);
+    $("face-view-pic").classList.toggle("drawing", view.drawing);
+    const f = current();
+    const n = view.faces.length;
+    $("face-view-note").textContent = view.drawing ? "Drag a box around the face."
+      : view.drawn ? "Who is this? It will count for their photos, but suggestions do not learn from it."
+      : f ? (f.name ? `This is ${f.name}. Save another name to change it.` : f.guess ? `No name yet. Looks like ${f.guess}.` : "No name yet.")
+      : n ? `${plural(n, "face", "faces")} found. ${NOTE}` : "No face found here yet.";
+    $("face-view-form").hidden = view.drawing || !(f || view.drawn);
+    $("face-view-not").hidden = !(f && f.person) || view.drawing;
+    if (f && f.person) $("face-view-not").textContent = `Not ${f.name}`;
+    $("face-view-draw").hidden = false;
+    $("face-view-draw").textContent = view.drawing ? "Cancel" : "Add a missed face";
+  }
+
+  async function saveFace(e) {
+    e.preventDefault();
+    const name = $("face-view-name").value;
+    if (!name.trim()) { $("face-view-name").focus(); return; }
+    const save = $("face-view-save");
+    save.disabled = true;
+    try {
+      const r = view.drawn ? await api("/api/people/draw", { file: view.file, ...view.drawn, name })
+        : await api("/api/people/face", { face: view.on, name });
+      toast(`${r.name}: saved.`);
+      Object.assign(view, { drawn: null, changed: true, on: view.drawn ? r.face : view.on });
+      $("face-view-name").value = "";
+      await loadView();
+    } catch (err) { toast(err.message); } finally { save.disabled = false; }
+  }
+
+  async function notThisFace() {
+    const f = current();
+    const b = $("face-view-not");
+    b.disabled = true;
+    try {
+      await api("/api/people/answer", { ids: [f.id], person: f.person, yes: false });
+      toast(`Not ${f.name}.`);
+      view.changed = true;
+      await loadView();
+    } catch (err) { toast(err.message); } finally { b.disabled = false; }
+  }
+
+  function drawStart(e) {
+    if (!view.drawing || e.target.closest("button")) return;
+    e.preventDefault();
+    const r = $("face-view-img").getBoundingClientRect();
+    view.from = { x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height };
+    $("face-view-pic").setPointerCapture(e.pointerId);
+  }
+  function drawMove(e) {
+    if (!view.from) return;
+    const r = $("face-view-img").getBoundingClientRect();
+    const clamp = (v) => Math.min(1, Math.max(0, v));
+    const a = { x: clamp(view.from.x), y: clamp(view.from.y) };
+    const z = { x: clamp((e.clientX - r.left) / r.width), y: clamp((e.clientY - r.top) / r.height) };
+    view.drawn = { x: Math.min(a.x, z.x), y: Math.min(a.y, z.y), w: Math.abs(a.x - z.x), h: Math.abs(a.y - z.y) };
+    renderView();
+  }
+  function drawEnd() {
+    if (!view.from) return;
+    view.from = null;
+    const d = view.drawn;
+    if (!d || d.w < 0.005 || d.h < 0.005) { view.drawn = null; return; }
+    Object.assign(view, { drawing: false, on: null });
+    renderView();
+    $("face-view-name").focus();
+  }
+
+  // A name changed in the photo: redraw what is underneath, keeping the selection.
+  async function closeView() {
+    $("face-view-img").removeAttribute("src");
+    $("face-view-name").value = "";
+    if (!view.changed) return;
+    view.changed = false;
+    refreshSummary();
+    try { home.data = await api("/api/people"); } catch { /* the names list is a convenience */ }
+    if (review) await loadReview(); else if (list) await loadList(true); else await loadHome();
+  }
+
+  // ---------------------------------------------------------------- merge ---
+  let mergeFrom = null;
+  function openMerge(l) {
+    mergeFrom = l;
+    $("person-merge-name").textContent = l.title;
+    const sel = $("person-merge-into");
+    sel.replaceChildren(...home.data.people.filter((p) => p.id !== l.id).map((p) => {
+      const o = el("option", null, `${p.name} (${plural(p.pictures, "photo", "photos")})`);
+      o.value = p.id;
+      return o;
+    }));
+    $("person-merge").showModal();
+    checkMerge();
+  }
+
+  async function checkMerge() {
+    const into = Number($("person-merge-into").value);
+    const msg = $("person-merge-msg");
+    msg.textContent = "";
+    try {
+      const r = await api(`/api/people/merge-check?person=${mergeFrom.id}&into=${into}`);
+      if (into !== Number($("person-merge-into").value)) return;
+      msg.textContent = r.both ? `Both are named in ${plural(r.both, "photo", "photos")}, so they may be two people. This cannot be undone.`
+        : "They are never in a photo together. This cannot be undone.";
+    } catch (err) { msg.textContent = err.message; }
+  }
+
+  async function saveMerge() {
+    const btn = $("person-merge-ok");
+    btn.disabled = true;
+    try {
+      const r = await api("/api/people/merge", { person: mergeFrom.id, into: Number($("person-merge-into").value) });
+      toast(`Merged: ${plural(r.faces, "face", "faces")} added to ${r.name}.`);
+      $("person-merge").close();
+      list = null;
+      await loadHome();
+    } catch (err) { $("person-merge-msg").textContent = err.message; } finally { btn.disabled = false; }
   }
 
   function mark(li, on) {
@@ -484,7 +636,7 @@ const People = (() => {
     const b = r.back;
     head.append(button("btn-secondary", "Back", () => openList(b.kind, b.id, b.title, b.ids && b.ids.length ? { ids: b.ids } : null)),
       el("h3", null, `Photos of ${r.kind === "person" ? r.title : "this group"}: ${fmt(r.photos.length)}`));
-    const parts = [head, el("p", "people-status", "Choose the photos to delete. They go to Deleted files in Nextcloud, where you can restore them until that is emptied. A face the scan missed will not be counted, so look before you delete.")];
+    const parts = [nameOptions(), head, el("p", "people-status", "Choose the photos to delete. They go to Deleted files in Nextcloud, where you can restore them until that is emptied. A face the scan missed will not be counted, so look before you delete.")];
     for (const [key, title, all] of BUCKETS) {
       const of = r.photos.filter((p) => p.bucket === key);
       if (!of.length) continue;
@@ -638,8 +790,19 @@ const People = (() => {
     $("people-delete-cancel").addEventListener("click", () => $("people-delete").close());
     $("people-delete-ok").addEventListener("click", deletePhotos);
     $("face-view-close").addEventListener("click", () => $("face-view").close());
-    $("face-view").addEventListener("close", () => $("face-view-img").removeAttribute("src"));
-    for (const d of ["person-rename", "person-remove", "people-delete", "face-view"]) closeOnBackdrop($(d));
+    $("face-view").addEventListener("close", closeView);
+    $("face-view-form").addEventListener("submit", saveFace);
+    $("face-view-not").addEventListener("click", notThisFace);
+    $("face-view-draw").addEventListener("click", () => { Object.assign(view, { drawing: !view.drawing, drawn: null, from: null }); renderView(); });
+    const pic = $("face-view-pic");
+    pic.addEventListener("pointerdown", drawStart);
+    pic.addEventListener("pointermove", drawMove);
+    pic.addEventListener("pointerup", drawEnd);
+    pic.addEventListener("pointercancel", () => { Object.assign(view, { from: null, drawn: null }); renderView(); });
+    $("person-merge-cancel").addEventListener("click", () => $("person-merge").close());
+    $("person-merge-into").addEventListener("change", checkMerge);
+    $("person-merge-ok").addEventListener("click", saveMerge);
+    for (const d of ["person-rename", "person-remove", "person-merge", "people-delete"]) closeOnBackdrop($(d));
   }
 
   return {

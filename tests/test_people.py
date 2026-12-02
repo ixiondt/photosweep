@@ -10,9 +10,9 @@ from fastapi.testclient import TestClient
 OP = "owner@example.com"
 HEAD = {"Tailscale-User-Login": OP}
 WRITE = {**HEAD, "Origin": "http://testserver", "X-Photosweep": "1", "Content-Type": "application/json"}
-READS = ["/api/people/likely?id=1", "/api/people/photos?kind=group&id=1", "/api/people", "/api/people/groups", "/api/people/faces?kind=group&id=1", "/face/1"]
+READS = ["/api/people/photo/1", "/api/people/merge-check?person=1&into=2", "/api/people/likely?id=1", "/api/people/photos?kind=group&id=1", "/api/people", "/api/people/groups", "/api/people/faces?kind=group&id=1", "/face/1"]
 G1, G2 = list(range(1, 7)), list(range(7, 13))
-WRITES = ["delete", "name", "ignore", "unignore", "answer", "rename", "remove"]
+WRITES = ["face", "draw", "merge", "delete", "name", "ignore", "unignore", "answer", "rename", "remove"]
 
 
 def make(tmp_path, monkeypatch, on="yes"):
@@ -270,3 +270,76 @@ def test_bringing_back_includes_the_matched_ones(page):
     post(client, "ignore", {"faces": G2})
     assert client.get("/api/people", headers=HEAD).json()["ignored"] == {"yours": 6, "matched": 1}
     assert post(client, "unignore", {}).json() == {"faces": 7}
+
+# ------------------------------------------------- one photo, and merging ----
+
+def test_a_photo_lists_every_face_and_one_can_be_corrected(page):
+    client, c = page
+    ann = post(client, "name", {"faces": G1, "name": "Ann"}).json()["person"]
+    c.execute("UPDATE faces SET file_id=1, x=.5, ignored=1 WHERE id=7")
+    got = client.get("/api/people/photo/1", headers=HEAD).json()["faces"]
+    assert [(f["id"], f["name"], f["ignored"]) for f in got] == [(1, "Ann", 0), (7, None, 1)]
+    ben = post(client, "face", {"face": 1, "name": "Ben"}).json()["person"]
+    assert named(c, ben) == {1} and 1 not in named(c, ann)
+    assert [tuple(r) for r in c.execute("SELECT * FROM face_no")] == [(1, ann)]
+    post(client, "face", {"face": 1, "name": "ann"})  # changed back: the no goes
+    assert 1 in named(c, ann) and [tuple(r) for r in c.execute("SELECT * FROM face_no")] == [(1, ben)]
+    post(client, "face", {"face": 7, "name": "Ben"})  # naming an ignored face brings it back
+    assert c.execute("SELECT ignored FROM faces WHERE id=7").fetchone()[0] == 0
+    assert post(client, "face", {"face": 999, "name": "Ben"}).status_code == 404
+
+
+@pytest.fixture
+def picture(page, tmp_path):
+    from PIL import Image
+    (tmp_path / "pics" / "2024").mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", (400, 300), "teal").save(tmp_path / "pics" / "2024" / "1.jpg")
+    return page
+
+
+BOX = {"file": 1, "x": .5, "y": .5, "w": .2, "h": .2, "name": "Ann"}
+
+
+def test_a_drawn_face_counts_but_teaches_nothing_and_goes_with_its_name(picture):
+    from photosweep import faces
+    client, c = picture
+    r = post(client, "draw", BOX).json()
+    assert r["name"] == "Ann" and named(c, r["person"]) == {r["face"]}
+    assert client.get(f"/face/{r['face']}", headers=HEAD).status_code == 200
+    assert faces.references(c) == []
+    assert post(client, "draw", {**BOX, "x": .52}).json()["code"] == "FACE_THERE"
+    post(client, "answer", {"ids": [r["face"]], "person": r["person"], "yes": False})
+    assert c.execute("SELECT 1 FROM faces WHERE id=?", (r["face"],)).fetchone() is None
+    assert client.get(f"/face/{r['face']}", headers=HEAD).status_code == 404
+    again = post(client, "draw", BOX).json()
+    post(client, "remove", {"person": again["person"]})
+    assert c.execute("SELECT count(*) FROM faces WHERE score=0").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("bad", [{"x": -1}, {"w": 0}, {"x": .9}, {"y": "a"}, {"h": True}, {"w": float("inf")}])
+def test_bad_boxes_are_refused(picture, bad):
+    client, c = picture
+    assert post(client, "draw", {**BOX, **bad}).status_code == 400
+    assert c.execute("SELECT count(*) FROM people").fetchone()[0] == 0
+
+
+def test_drawing_needs_a_picture_in_the_library(picture, tmp_path):
+    client, c = picture
+    (tmp_path / "out.jpg").write_bytes((tmp_path / "pics" / "2024" / "1.jpg").read_bytes())  # real, but not in it
+    assert post(client, "draw", {**BOX, "file": 99}).status_code == 404
+    c.execute("UPDATE files SET rel='../out.jpg' WHERE id=2")
+    assert post(client, "draw", {**BOX, "file": 2}).status_code == 404
+
+
+def test_merge_moves_the_faces_and_keeps_the_noes_that_still_hold(page):
+    client, c = page
+    ann = post(client, "name", {"faces": G1, "name": "Ann", "except": [6]}).json()["person"]
+    dup = post(client, "name", {"faces": [6, 7, 8], "name": "Anne"}).json()["person"]
+    c.execute("INSERT INTO face_no VALUES (9, ?)", (dup,))
+    c.execute("UPDATE faces SET file_id=1, x=.5 WHERE id=7")
+    assert client.get(f"/api/people/merge-check?person={dup}&into={ann}", headers=HEAD).json() == {"both": 1}
+    assert post(client, "merge", {"person": dup, "into": ann}).json() == {"faces": 3, "name": "Ann"}
+    assert named(c, ann) == {1, 2, 3, 4, 5, 6, 7, 8}
+    assert [tuple(r) for r in c.execute("SELECT * FROM face_no")] == [(9, ann)]  # 6 is hers after all
+    assert post(client, "merge", {"person": dup, "into": ann}).status_code == 404
+    assert post(client, "merge", {"person": ann, "into": ann}).status_code == 400

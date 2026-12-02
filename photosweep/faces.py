@@ -35,6 +35,9 @@ WANTED = (f"{db.LIVE} AND dhash IS NOT NULL AND (coalesce(category, 'photo') = '
 # A face on the page: its picture is still in the library.
 ON_DISK = "f.file_id IN (SELECT id FROM files WHERE " + db.LIVE + ")"
 UNNAMED = "f.person_id IS NULL AND f.ignored = 0"
+# A face the owner drew, where the detector found none, has score 0 and no real
+# embedding: it is always named, and is never grouped, guessed or learned from.
+DRAWN = "score = 0"
 GROUP_EVERY = 2000  # new faces before the groups are rebuilt while the first pass runs
 REFERENCES = 400    # faces of one person a guess compares against, spread over the library
 
@@ -114,6 +117,14 @@ def _drop_crops(ids):
             pass
 
 
+def drop_unnamed_drawn(conn):
+    """A drawn face that has lost its name means nothing: forget it. Called in
+    the transaction that took the name; returns the crops to remove after it."""
+    ids = [r["id"] for r in conn.execute(f"SELECT id FROM faces WHERE person_id IS NULL AND {DRAWN}")]
+    conn.executemany("DELETE FROM faces WHERE id=?", [(i,) for i in ids])
+    return ids
+
+
 def tidy(conn):
     """Forget the faces of pictures the owner deleted, and look again at a
     picture that was unreadable only because it was away. Returns faces
@@ -188,7 +199,7 @@ def references(conn):
     """The named faces guesses are made from: at most REFERENCES a person,
     evenly spaced, so someone in thousands of pictures costs no more."""
     by = {}
-    for r in conn.execute("SELECT id, person_id FROM faces WHERE person_id IS NOT NULL ORDER BY id"):
+    for r in conn.execute(f"SELECT id, person_id FROM faces WHERE person_id IS NOT NULL AND NOT {DRAWN} ORDER BY id"):
         by.setdefault(r["person_id"], []).append(r["id"])
     ids = [g[int(i)] for g in by.values() for i in np.linspace(0, len(g) - 1, min(len(g), REFERENCES))]
     out = []

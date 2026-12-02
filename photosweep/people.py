@@ -10,13 +10,14 @@ never loaded in this process; faces.py does the grouping and guessing.
 Groups are rebuilt as the scan goes, under an open page. So naming and ignoring
 take the face ids the page showed, never a group id.
 """
+import math
 import os
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse
 from starlette.concurrency import run_in_threadpool
 
-from . import config, db, faces, writes
+from . import config, db, facenet, faces, writes
 from .gate import api_error, conn, ids_from, mutation, operator
 
 router = APIRouter()
@@ -246,6 +247,31 @@ def photos(request: Request, kind: str, id: int, face: int = 0):
     return {"id": id, "photos": out}
 
 
+@router.get("/api/people/photo/{file_id}")
+def photo(request: Request, file_id: int):
+    """Every face in one picture, with who it is or might be."""
+    operator(request)
+    _on()
+    rows = conn().execute(
+        "SELECT f.id, f.x, f.y, f.w, f.h, f.person_id person, p.name, f.ignored != 0 ignored, g.name guess, "
+        "f.score = 0 drawn FROM faces f LEFT JOIN people p ON p.id = f.person_id LEFT JOIN people g ON g.id = f.guess_id "
+        "WHERE f.file_id = ? ORDER BY f.x", (file_id,)).fetchall()
+    return {"faces": [dict(r) for r in rows]}
+
+
+def _both(c, a, b):
+    return c.execute("SELECT count(*) FROM (SELECT file_id FROM faces WHERE person_id IN (?,?) "
+                     "GROUP BY file_id HAVING count(DISTINCT person_id) = 2)", (a, b)).fetchone()[0]
+
+
+@router.get("/api/people/merge-check")
+def merge_check(request: Request, person: int, into: int):
+    """How many pictures hold both: more than a few means two people."""
+    operator(request)
+    _on()
+    return {"both": _both(conn(), person, into)}
+
+
 @router.get("/face/{face_id}")
 def face(request: Request, face_id: int):
     operator(request)
@@ -339,8 +365,100 @@ async def answer(request: Request):
             n = c.execute(f"UPDATE faces SET person_id=NULL, {clear} WHERE id IN ({marks}) "
                           "AND (person_id=? OR (person_id IS NULL AND guess_id=?))", [*ids, pid, pid]).rowcount
         faces.names_changed(c)
+        crops = faces.drop_unnamed_drawn(c)
         db.audit(c, who, "people-yes" if yes else "people-no", {"person": pid, "ids": ids, "n": n})
+    faces._drop_crops(crops)
     return {"updated": n}
+
+
+@router.post("/api/people/face")
+async def set_face(request: Request):
+    """Say who one face is, whoever it was before. A correction: the person it
+    was named is remembered as a no for it."""
+    who, body = await mutation(request)
+    _on()
+    name, fid = _name(body), _id(body, "face")
+    c = conn()
+    with db.immediate(c):
+        r = c.execute("SELECT person_id FROM faces WHERE id=?", (fid,)).fetchone()
+        if r is None:
+            raise HTTPException(status_code=404, detail="no such face")
+        person, shown, new = _person_for(c, name)
+        if r["person_id"] not in (None, person):
+            c.execute("INSERT OR IGNORE INTO face_no (face_id, person_id) VALUES (?,?)", (fid, r["person_id"]))
+        c.execute("DELETE FROM face_no WHERE face_id=? AND person_id=?", (fid, person))
+        c.execute("UPDATE faces SET person_id=?, ignored=0, group_id=NULL, group_rank=NULL, guess_id=NULL, "
+                  "guess_sim=NULL, guess_alt=NULL WHERE id=?", (person, fid))
+        faces.names_changed(c)
+        db.audit(c, who, "people-face", {"face": fid, "was": r["person_id"], "person": person, "new": new})
+    return {"person": person, "name": shown, "new": new}
+
+
+def _share(body, key):
+    v = body.get(key)
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or not 0 <= v <= 1:
+        raise HTTPException(status_code=400, detail=f"{key} must be a share of the picture, 0 to 1")
+    return round(float(v), 5)
+
+
+@router.post("/api/people/draw")
+async def draw(request: Request):
+    """Add a face the detector missed, where the owner drew it. It counts for
+    that person's photos; it has no embedding, so nothing is learned from it."""
+    who, body = await mutation(request)
+    _on()
+    name, file_id = _name(body), _id(body, "file")
+    x, y, w, h = (_share(body, k) for k in "xywh")
+    if w < 0.005 or h < 0.005 or x + w > 1.0001 or y + h > 1.0001:
+        raise HTTPException(status_code=400, detail="draw a box around the face")
+    c = conn()
+    r = c.execute(f"SELECT rel FROM files WHERE id=? AND {db.LIVE}", (file_id,)).fetchone()
+    root = os.path.realpath(config.PICS_ROOT)
+    full = os.path.realpath(os.path.join(root, r["rel"])) if r else ""
+    if not full.startswith(root + os.sep):
+        raise HTTPException(status_code=404, detail="no such picture")
+    try:
+        crop = await run_in_threadpool(lambda: facenet.crop(facenet.load_picture(full), [x, y, w, h]))
+    except Exception as exc:  # any decoder failure is this file's problem
+        raise HTTPException(status_code=404, detail="that picture cannot be read") from exc
+    with db.immediate(c):
+        for o in c.execute("SELECT x, y, w, h FROM faces WHERE file_id=?", (file_id,)):
+            if facenet.iou((x, y, w, h), tuple(o)) >= 0.4:
+                return api_error(409, "FACE_THERE", "There is already a face there. Tap its box instead.")
+        person, shown, new = _person_for(c, name)
+        fid = c.execute("INSERT INTO faces (file_id, x, y, w, h, score, vec, person_id) VALUES (?,?,?,?,?,0,?,?)",
+                        (file_id, x, y, w, h, bytes(2 * facenet.DIM), person)).lastrowid
+        path = faces.crop_path(fid)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as f:
+            f.write(crop)
+        db.audit(c, who, "people-draw", {"face": fid, "file": file_id, "person": person, "new": new})
+    return {"face": fid, "person": person, "name": shown, "new": new}
+
+
+@router.post("/api/people/merge")
+async def merge(request: Request):
+    """Two entries for one person become one. Cannot be undone by a button."""
+    who, body = await mutation(request)
+    _on()
+    pid, into = _id(body, "person"), _id(body, "into")
+    if pid == into:
+        raise HTTPException(status_code=400, detail="choose someone else")
+    c = conn()
+    with db.immediate(c):
+        _person(c, pid)
+        kept = _person(c, into)
+        both = _both(c, pid, into)
+        n = c.execute("UPDATE faces SET person_id=? WHERE person_id=?", (into, pid)).rowcount
+        # a no to either is a no to the one person, but a face that is theirs has none
+        c.execute("INSERT OR IGNORE INTO face_no (face_id, person_id) SELECT face_id, ? FROM face_no WHERE person_id=?",
+                  (into, pid))
+        c.execute("DELETE FROM face_no WHERE person_id=? AND face_id IN (SELECT id FROM faces WHERE person_id=?)",
+                  (into, into))
+        c.execute("DELETE FROM people WHERE id=?", (pid,))
+        faces.names_changed(c)
+        db.audit(c, who, "people-merge", {"person": pid, "into": into, "faces": n, "both": both})
+    return {"faces": n, "name": kept["name"]}
 
 
 @router.post("/api/people/rename")
@@ -371,7 +489,9 @@ async def remove(request: Request):
         c.execute("DELETE FROM people WHERE id=?", (pid,))
         db.set_setting(c, "faces_grouped_to", 0)
         faces.names_changed(c)
+        crops = faces.drop_unnamed_drawn(c)
         db.audit(c, who, "people-remove", {"person": pid, "faces": n})
+    faces._drop_crops(crops)
     return {"faces": n}
 
 
