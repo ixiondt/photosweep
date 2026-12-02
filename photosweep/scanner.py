@@ -50,14 +50,21 @@ def thumb_path(file_id):
     return os.path.join(config.THUMB_DIR, f"{file_id % 256:02x}", f"{file_id}.jpg")
 
 
+# Where _returned() parks a row whose path a new file has taken. The walk skips
+# folders starting with a dot, so no real file can ever claim it.
+RETIRED = ".retired"
+
+
 def walk(conn):
     """Register every image under PICS_ROOT; mark rows whose file vanished as
-    `gone`. Returns (seen, added, gone). New rows go in 500 to a transaction."""
+    `gone`; bring back any whose path is occupied again (_returned). Returns
+    (seen, added, gone). New rows go in 500 to a transaction."""
     root = config.PICS_ROOT
+    started = db.now()
     if not os.path.isdir(root) or not os.listdir(root):
         # An empty or missing mount must not be read as "every photo was deleted".
         raise RuntimeError(f"{root} is missing or empty; is the bind mount up?")
-    seen = set()
+    seen = {}  # rel -> (size, mtime)
     batch = []
 
     def flush():
@@ -80,13 +87,14 @@ def walk(conn):
             except OSError as exc:
                 log.warning("stat failed rel=%s err=%s", rel, exc)
                 continue
-            seen.add(rel)
             mtime = datetime.fromtimestamp(st.st_mtime, timezone.utc).isoformat(timespec="seconds")
+            seen[rel] = (st.st_size, mtime)
             batch.append((rel, st.st_size, mtime))
             if len(batch) >= 500:
                 flush()
     if batch:
         flush()
+    _returned(conn, seen, started)
     after = conn.execute("SELECT count(*) FROM files").fetchone()[0]
 
     gone = 0
@@ -98,6 +106,46 @@ def walk(conn):
             conn.execute(f"UPDATE files SET status='gone' WHERE id IN ({','.join('?' * len(chunk))})", chunk)
         gone += len(chunk)
     return len(seen), after - before, gone
+
+
+def _returned(conn, seen, started):
+    """Rows that say `deleted` or `gone` while a file is at their path: a fresh
+    import that reused the name, or a restore from the trash. Left alone they
+    would hide that file from every tab for good (437 did, 2026-12-01).
+
+    A `gone` file back with the same size and time is the same file (a mount
+    that was briefly incomplete), so it keeps its answers. Anything else is
+    reviewed from nothing, as a new row with a new id: thumbnails are cached by
+    id, so reusing the old one could show the deleted picture on the new file's
+    tile. The old row moves to a path no walk visits and keeps its verdicts and
+    the owner's delete, which train_heads learns from.
+
+    A row deleted since `started` is left: the walk may have seen its file just
+    before the delete. It comes back next walk if a file really is there."""
+    rows = conn.execute("SELECT id, rel, size, mtime, status FROM files WHERE status='gone' "
+                        "OR (status='deleted' AND deleted_at < ?)", (started,)).fetchall()
+    same, fresh = [], []
+    for r in rows:
+        found = seen.get(r["rel"])
+        if found is None:
+            continue
+        if r["status"] == "gone" and found == (r["size"], r["mtime"]):
+            same.append((r["id"],))
+        else:
+            fresh.append((r, found))
+    for i in range(0, len(same), 500):
+        with db.immediate(conn):
+            conn.executemany("UPDATE files SET status=CASE WHEN category IS NULL THEN 'pending' ELSE 'done' END, "
+                             "attempts=0 WHERE id=? AND status='gone'", same[i:i + 500])
+    for i in range(0, len(fresh), 500):
+        with db.immediate(conn):
+            for r, (size, mtime) in fresh[i:i + 500]:
+                moved = conn.execute("UPDATE files SET rel=? WHERE id=? AND rel=? AND status=?",
+                                     (f"{RETIRED}/{r['id']}/{r['rel']}", r["id"], r["rel"], r["status"])).rowcount
+                if moved:
+                    conn.execute("INSERT INTO files (rel, size, mtime) VALUES (?, ?, ?)", (r["rel"], size, mtime))
+    if same or fresh:
+        log.info("returned same=%d fresh=%d", len(same), len(fresh))
 
 
 def next_pending(conn, sample=False, match=None, exclude=None):

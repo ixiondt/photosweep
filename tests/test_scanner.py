@@ -427,3 +427,69 @@ def test_a_refused_model_still_gets_every_duplicate(lib, monkeypatch):
     assert conn.execute("SELECT count(*) FROM dup_pairs").fetchone()[0] == 6
     assert conn.execute("SELECT count(*) FROM files WHERE status='done'").fetchone()[0] == 0
     assert not asked
+
+
+def _row(conn, rel):
+    return conn.execute("SELECT * FROM files WHERE rel=?", (rel,)).fetchone()
+
+
+def _mark_deleted(conn, rel, at="2026-01-02T00:00:00+00:00"):
+    conn.execute("UPDATE files SET status='deleted', deleted_at=? WHERE rel=?", (at, rel))
+
+
+def test_a_new_file_at_a_deleted_path_is_reviewed_under_a_new_id(lib):
+    conn = db.connect(config.DB_PATH)
+    scanner.walk(conn)
+    rel = "2026/01/img1.jpg"
+    old = _row(conn, rel)["id"]
+    _mark_deleted(conn, rel)
+    conn.execute("UPDATE files SET category='photo', clutter=1, dhash='ab' WHERE id=?", (old,))
+    assert scanner.walk(conn) == (5, 1, 0)
+    new = _row(conn, rel)
+    assert new["id"] != old and new["status"] == "pending"
+    assert new["category"] is None and new["clutter"] is None and new["dhash"] is None
+    kept = conn.execute("SELECT * FROM files WHERE id=?", (old,)).fetchone()
+    assert (kept["status"], kept["clutter"], kept["rel"]) == ("deleted", 1, f".retired/{old}/{rel}")
+    assert scanner.walk(conn) == (5, 0, 0)  # once, not on every walk
+
+
+def test_a_path_deleted_and_reused_twice_retires_both_rows(lib):
+    conn = db.connect(config.DB_PATH)
+    scanner.walk(conn)
+    for _ in range(2):
+        _mark_deleted(conn, "2026/01/img1.jpg")
+        scanner.walk(conn)
+    assert conn.execute("SELECT count(*) FROM files WHERE rel LIKE '.retired/%'").fetchone()[0] == 2
+    assert _row(conn, "2026/01/img1.jpg")["status"] == "pending"
+
+
+def test_a_deleted_row_whose_file_is_really_gone_stays_deleted(lib):
+    conn = db.connect(config.DB_PATH)
+    scanner.walk(conn)
+    _mark_deleted(conn, "2026/01/img1.jpg")
+    os.remove(os.path.join(config.PICS_ROOT, "2026/01/img1.jpg"))
+    assert scanner.walk(conn) == (4, 0, 0)
+    assert _row(conn, "2026/01/img1.jpg")["status"] == "deleted"
+
+
+def test_a_delete_made_during_the_walk_is_not_undone(lib):
+    conn = db.connect(config.DB_PATH)
+    scanner.walk(conn)
+    _mark_deleted(conn, "2026/01/img1.jpg", at="2999-01-01T00:00:00+00:00")
+    assert scanner.walk(conn) == (5, 0, 0)
+    assert _row(conn, "2026/01/img1.jpg")["status"] == "deleted"
+
+
+def test_a_gone_file_back_unchanged_keeps_its_answers_and_a_changed_one_does_not(lib):
+    conn = db.connect(config.DB_PATH)
+    scanner.walk(conn)
+    conn.execute("UPDATE files SET status='gone', category='photo', kept=1 "
+                 "WHERE rel IN ('2026/01/img1.jpg', '2026/01/img2.jpg')")
+    conn.execute("UPDATE files SET status='gone' WHERE rel='2026/01/img3.jpg'")  # never labelled
+    conn.execute("UPDATE files SET size=size+1 WHERE rel='2026/01/img2.jpg'")
+    before = {n: _row(conn, f"2026/01/{n}.jpg")["id"] for n in ("img1", "img2", "img3")}
+    assert scanner.walk(conn) == (5, 1, 0)
+    one, two, three = (_row(conn, f"2026/01/{n}.jpg") for n in ("img1", "img2", "img3"))
+    assert (one["id"], one["status"], one["kept"]) == (before["img1"], "done", 1)
+    assert two["id"] != before["img2"] and (two["status"], two["kept"]) == ("pending", 0)
+    assert (three["id"], three["status"]) == (before["img3"], "pending")
