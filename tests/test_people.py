@@ -10,8 +10,9 @@ from fastapi.testclient import TestClient
 OP = "owner@example.com"
 HEAD = {"Tailscale-User-Login": OP}
 WRITE = {**HEAD, "Origin": "http://testserver", "X-Photosweep": "1", "Content-Type": "application/json"}
-READS = ["/api/people", "/api/people/groups", "/api/people/faces?kind=group&id=1", "/face/1"]
-WRITES = ["name", "ignore", "unignore", "answer", "rename", "remove"]
+READS = ["/api/people/likely?id=1", "/api/people/photos?kind=group&id=1", "/api/people", "/api/people/groups", "/api/people/faces?kind=group&id=1", "/face/1"]
+G1, G2 = list(range(1, 7)), list(range(7, 13))
+WRITES = ["delete", "name", "ignore", "unignore", "answer", "rename", "remove"]
 
 
 def make(tmp_path, monkeypatch, on="yes"):
@@ -59,7 +60,7 @@ def test_every_route_needs_an_operator_and_every_write_the_origin(page):
 def test_off_unless_it_says_yes(tmp_path, monkeypatch, on):
     client, _ = make(tmp_path, monkeypatch, on)
     assert all(client.get(p, headers=HEAD).status_code == 404 for p in READS)
-    assert all(post(client, r, {"group": 1, "name": "Ann"}).status_code == 404 for r in WRITES)
+    assert all(post(client, r, {"faces": G1, "name": "Ann"}).status_code == 404 for r in WRITES)
     s = client.get("/api/summary", headers=HEAD).json()
     assert s["faces"] is False and "people" not in s["counts"]
 
@@ -76,19 +77,19 @@ def test_groups_largest_first_and_the_summary_counts_them(page):
 
 def test_naming_takes_the_group_but_the_faces_left_out(page):
     client, c = page
-    r = post(client, "name", {"group": 1, "name": "  Ann   Lee ", "except": [3]}).json()
+    r = post(client, "name", {"faces": G1, "name": "  Ann   Lee ", "except": [3]}).json()
     assert (r["name"], r["new"], r["faces"]) == ("Ann Lee", True, 5)
     assert named(c, r["person"]) == {1, 2, 4, 5, 6}
     assert [tuple(x) for x in c.execute("SELECT * FROM face_no")] == [(3, r["person"])]
-    again = post(client, "name", {"group": 2, "name": "ann lee"}).json()  # same person, whatever the case
+    again = post(client, "name", {"faces": G2, "name": "ann lee"}).json()  # same person, whatever the case
     assert again["person"] == r["person"] and again["new"] is False and again["name"] == "Ann Lee"
     assert len(named(c, r["person"])) == 11
 
 
-def test_a_rebuilt_group_names_nobody(page):
+def test_faces_already_answered_are_refused(page):
     client, c = page
-    post(client, "name", {"group": 1, "name": "Ann"})
-    for route, body in (("name", {"group": 1, "name": "Ben"}), ("ignore", {"group": 1}), ("ignore", {"group": 77})):
+    post(client, "name", {"faces": G1, "name": "Ann"})
+    for route, body in (("name", {"faces": G1, "name": "Ben"}), ("ignore", {"faces": G1}), ("ignore", {"faces": [77]})):
         r = post(client, route, body)
         assert r.status_code == 409 and r.json()["code"] == "GROUP_CHANGED"
     assert c.execute("SELECT count(*) FROM people").fetchone()[0] == 1
@@ -97,13 +98,13 @@ def test_a_rebuilt_group_names_nobody(page):
 @pytest.mark.parametrize("name", ["", "   ", "x" * 61, "a/b", "a\\b", "..", "a\x00b", "a‮b", None, 7])
 def test_bad_names_are_refused(page, name):
     client, c = page
-    assert post(client, "name", {"group": 1, "name": name}).status_code == 400
+    assert post(client, "name", {"faces": G1, "name": name}).status_code == 400
     assert c.execute("SELECT count(*) FROM people").fetchone()[0] == 0
 
 
 def test_yes_names_and_never_takes_a_face_from_someone_else(page):
     client, c = page
-    ann = post(client, "name", {"group": 1, "name": "Ann"}).json()["person"]
+    ann = post(client, "name", {"faces": G1, "name": "Ann"}).json()["person"]
     c.execute("INSERT INTO people (name, created_at) VALUES ('Ben','x')")
     ben = c.execute("SELECT id FROM people WHERE name='Ben'").fetchone()[0]
     assert post(client, "answer", {"ids": [1, 7], "person": ben, "yes": True}).json() == {"updated": 1}
@@ -114,7 +115,7 @@ def test_yes_names_and_never_takes_a_face_from_someone_else(page):
 
 def test_no_removes_the_name_or_the_guess_and_is_remembered(page):
     client, c = page
-    ann = post(client, "name", {"group": 1, "name": "Ann"}).json()["person"]
+    ann = post(client, "name", {"faces": G1, "name": "Ann"}).json()["person"]
     c.execute("UPDATE faces SET guess_id=?, guess_sim=.5 WHERE id=7", (ann,))
     assert post(client, "answer", {"ids": [1, 7], "person": ann, "yes": False}).json() == {"updated": 2}
     assert named(c, ann) == {2, 3, 4, 5, 6}
@@ -124,7 +125,7 @@ def test_no_removes_the_name_or_the_guess_and_is_remembered(page):
 
 def test_guesses_list_the_clear_ones_before_the_close_calls(page):
     client, c = page
-    ann = post(client, "name", {"group": 1, "name": "Ann"}).json()["person"]
+    ann = post(client, "name", {"faces": G1, "name": "Ann"}).json()["person"]
     c.execute("INSERT INTO people (id, name, created_at) VALUES (50,'Ben','x')")
     c.execute("UPDATE faces SET guess_id=?, guess_sim=.9, guess_alt=50 WHERE id=7", (ann,))
     c.execute("UPDATE faces SET guess_id=?, guess_sim=.45 WHERE id=8", (ann,))
@@ -137,8 +138,8 @@ def test_guesses_list_the_clear_ones_before_the_close_calls(page):
 
 def test_rename_refuses_a_taken_name_and_remove_gives_the_faces_back(page):
     client, c = page
-    ann = post(client, "name", {"group": 1, "name": "Ann"}).json()["person"]
-    ben = post(client, "name", {"group": 2, "name": "Ben"}).json()["person"]
+    ann = post(client, "name", {"faces": G1, "name": "Ann"}).json()["person"]
+    ben = post(client, "name", {"faces": G2, "name": "Ben"}).json()["person"]
     assert post(client, "rename", {"person": ben, "name": "ANN"}).json()["code"] == "NAME_TAKEN"
     assert post(client, "rename", {"person": ben, "name": "BEN"}).json()["name"] == "BEN"
     assert post(client, "remove", {"person": ann}).json() == {"faces": 6}
@@ -149,7 +150,7 @@ def test_rename_refuses_a_taken_name_and_remove_gives_the_faces_back(page):
 
 def test_ignore_hides_a_group_and_unignore_brings_it_back(page):
     client, c = page
-    assert post(client, "ignore", {"group": 1}).json() == {"faces": 6}
+    assert post(client, "ignore", {"faces": G1}).json() == {"faces": 6}
     assert client.get("/api/people/groups", headers=HEAD).json()["total"] == 1
     assert post(client, "unignore", {}).json() == {"faces": 6}
     from photosweep import faces
@@ -158,10 +159,114 @@ def test_ignore_hides_a_group_and_unignore_brings_it_back(page):
 
 def test_the_audit_log_never_holds_a_name(page):
     client, c = page
-    p = post(client, "name", {"group": 1, "name": "Zebedee"}).json()["person"]
+    p = post(client, "name", {"faces": G1, "name": "Zebedee"}).json()["person"]
     post(client, "rename", {"person": p, "name": "Zachariah"})
     post(client, "remove", {"person": p})
     log = " ".join(r["detail"] for r in c.execute("SELECT detail FROM audit"))
     assert "Zebedee" not in log and "Zachariah" not in log
     from photosweep import db
     assert c.execute("SELECT count(*) FROM audit").fetchone()[0] == 3 and db.verify_audit(c)[0]
+
+
+def rebuild(c):
+    """What regroup does under an open page: same faces, new group ids."""
+    for old, new in ((1, 11), (2, 12)):
+        c.execute("INSERT INTO face_groups (id) VALUES (?)", (new,))
+        c.execute("UPDATE faces SET group_id=? WHERE group_id=?", (new, old))
+    c.execute("DELETE FROM face_groups WHERE id < 11")
+
+
+def test_a_rebuild_under_the_page_costs_nothing(page):
+    client, c = page
+    rebuild(c)
+    c.execute("UPDATE faces SET group_id=11 WHERE id=7")  # and a face the page never showed joined
+    assert post(client, "ignore", {"faces": G2}).json() == {"faces": 6}
+    assert post(client, "name", {"faces": G1, "name": "Ann"}).json()["faces"] == 6
+    assert named(c, 1) == set(G1)
+
+
+def test_see_all_finds_its_group_again_with_the_doubtful_first(page):
+    client, c = page
+    rebuild(c)
+    c.execute("UPDATE faces SET file_id=1, x=.3 WHERE id=3")  # 1 and 3 are now in one picture
+    r = client.get("/api/people/faces?kind=group&id=1&face=2", headers=HEAD).json()
+    assert r["id"] == 11 and r["ids"] == G1
+    assert [(f["id"], f["twice"]) for f in r["faces"]] == [(3, 1), (1, 1), (6, 0), (5, 0), (4, 0), (2, 0)]
+
+
+def test_a_group_mostly_guessed_one_person_is_one_question(page):
+    client, c = page
+    ann = post(client, "name", {"faces": G1, "name": "Ann"}).json()["person"]
+    c.execute("UPDATE faces SET guess_id=?, guess_sim=.5 WHERE id IN (7,8)", (ann,))
+    url = f"/api/people/faces?kind=guess&id={ann}"
+    assert client.get(f"/api/people/likely?id={ann}", headers=HEAD).json()["groups"] == []
+    assert client.get(url, headers=HEAD).json()["total"] == 2
+    c.execute("UPDATE faces SET guess_id=?, guess_sim=.5 WHERE id=9", (ann,))  # now half of group 2
+    g = client.get(f"/api/people/likely?id={ann}", headers=HEAD).json()["groups"]
+    assert [x["ids"] for x in g] == [G2] and client.get(url, headers=HEAD).json()["total"] == 0
+
+
+# ------------------------------------------------- review and delete ----
+
+@pytest.fixture
+def trash(page, monkeypatch, tmp_path):
+    """Nextcloud, faked: what would have been deleted, by path."""
+    from photosweep import config, writes
+    client, c = page
+    gone = []
+
+    class Nc:
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+
+    secret = tmp_path / "nc"
+    secret.write_text("x" * 30)
+    monkeypatch.setattr(config, "NC_SECRET_FILE", str(secret))
+    monkeypatch.setattr(config, "nextcloud_configured", lambda: True)
+    monkeypatch.setattr(writes.nextcloud, "client", lambda *a: Nc())
+    monkeypatch.setattr(writes.nextcloud, "delete", lambda nc, base, user, prefix, rel: gone.append(rel) or "deleted")
+    ann = c.execute("INSERT INTO people (name, created_at) VALUES ('Ann','x')").lastrowid
+
+    def add(file_id, person=None):
+        c.execute("INSERT INTO faces (file_id, x, y, w, h, score, vec, person_id) VALUES (?,.5,.5,.1,.1,.9,?,?)",
+                  (file_id, b"\0" * 1024, person))
+    add(2)            # picture 2: another face, unnamed
+    add(3, ann)       # picture 3: with Ann
+    c.execute("UPDATE files SET kept=1 WHERE id=4")
+    return client, c, gone
+
+
+def test_photos_are_sorted_by_who_else_is_in_them(trash):
+    client, c, _ = trash
+    c.execute("UPDATE faces SET file_id=5, x=.3 WHERE id=6")  # twice in picture 5: one is someone else
+    got = {p["id"]: (p["bucket"], p["others"], p["names"])
+           for p in client.get("/api/people/photos?kind=group&id=1", headers=HEAD).json()["photos"]}
+    assert got == {1: ("solo", 0, []), 2: ("others", 1, []), 3: ("named", 1, ["Ann"]), 4: ("named", 0, []),
+                   5: ("others", 1, [])}
+
+
+def test_bulk_never_deletes_a_photo_with_someone_named_or_kept(trash):
+    client, c, gone = trash
+    r = post(client, "delete", {"kind": "group", "id": 1, "ids": [1, 2, 3, 4], "bulk": [1, 2, 3, 4]}).json()
+    assert r["deleted"] == 2 and r["skippedIds"] == [3, 4] and gone == ["2024/1.jpg", "2024/2.jpg"]
+
+
+def test_one_chosen_by_hand_can_go_but_never_a_photo_they_are_not_in(trash):
+    client, c, gone = trash
+    r = post(client, "delete", {"kind": "group", "id": 1, "ids": [3, 8], "bulk": []}).json()
+    assert r["deleted"] == 1 and r["skippedIds"] == [8] and gone == ["2024/3.jpg"]
+    assert post(client, "delete", {"kind": "guess", "id": 1, "ids": [1]}).status_code == 400
+
+
+def test_delete_needs_a_nextcloud_password(page):
+    client, c = page
+    assert post(client, "delete", {"kind": "group", "id": 1, "ids": [1]}).json()["code"] == "NEXTCLOUD_NOT_CONFIGURED"
+    assert c.execute("SELECT count(*) FROM files WHERE status='done'").fetchone()[0] == 12
+
+
+def test_bringing_back_includes_the_matched_ones(page):
+    client, c = page
+    c.execute("UPDATE faces SET ignored=2 WHERE id=1")
+    post(client, "ignore", {"faces": G2})
+    assert client.get("/api/people", headers=HEAD).json()["ignored"] == {"yours": 6, "matched": 1}
+    assert post(client, "unignore", {}).json() == {"faces": 7}

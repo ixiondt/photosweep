@@ -76,6 +76,7 @@ FACE_GROUP_CUT = float(_env("FACE_GROUP_CUT", "0.36"))
 FACE_GROUP_MIN = max(2, int(_env("FACE_GROUP_MIN", "5")))  # smaller groups are not shown
 FACE_GUESS_CUT = float(_env("FACE_GUESS_CUT", "0.40"))
 FACE_GUESS_MARGIN = float(_env("FACE_GUESS_MARGIN", "0.10"))  # a runner-up this near is a close call
+FACE_IGNORE_CUT = float(_env("FACE_IGNORE_CUT", "0.60"))    # this alike to ignored faces: ignored too
 MODEL_TIMEOUT_S = float(_env("MODEL_TIMEOUT_S", "180"))
 # openai only: how the JSON answer is asked for. "schema" (structured output),
 # "object" (JSON mode) or "none" (the prompt alone), for services that refuse one.

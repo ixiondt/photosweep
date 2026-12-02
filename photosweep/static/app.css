@@ -301,14 +301,18 @@ dialog::backdrop { background: rgb(0 0 0 / 0.72); }
 .face-pic { position: relative; display: block; width: 100%; aspect-ratio: 1; border-radius: var(--radius-md); overflow: hidden; background: var(--surface-raised); }
 .face-pic img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; transition: transform 220ms var(--ease); }
 .face-pic .fallback { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); font-size: var(--fs-xl); }
-:is(.person-hit, .face-strip):is(:hover, :focus-visible) img { transform: scale(1.04); }
+:is(.person-hit, .face-toggle):is(:hover, :focus-visible) img { transform: scale(1.04); }
+.face-toggle { padding: 0; border: 0; cursor: pointer; }
+.face-toggle[aria-pressed="true"] img { opacity: .25; }
+.face-toggle[aria-pressed="true"]::after { content: "left out"; position: absolute; inset: auto 0 0 0; padding: 4px; font: 600 var(--fs-sm)/1.2 var(--font); color: var(--text); background: var(--surface-raised); text-align: center; }
+.people-out { color: var(--accent); font-weight: 600; }
 .person-name { margin-top: var(--space-xs); font-weight: 600; overflow-wrap: anywhere; }
 .person-meta { color: var(--muted); font-variant-numeric: tabular-nums; }
 .person-check { color: var(--accent); font-weight: 600; font-variant-numeric: tabular-nums; }
 .face-groups { list-style: none; margin: 0; padding: 0; width: 100%; }
 .face-group { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-sm) var(--space-lg); padding-block: var(--space-md); border-top: 1px solid var(--border); }
 @media (min-width: 900px) { .face-group { grid-template-columns: minmax(0, 620px) minmax(0, 1fr); align-items: center; } }
-.face-strip { padding: 0; border: 0; background: transparent; cursor: pointer; display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: var(--space-xs); width: 100%; }
+.face-strip { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: var(--space-xs); width: 100%; }
 @media (max-width: 639px) { .face-strip { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 .face-group-side { min-width: 0; display: flex; flex-direction: column; gap: var(--space-xs); }
 .face-group-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--space-sm); color: var(--muted); font-size: var(--fs-sm); font-variant-numeric: tabular-nums; }
@@ -322,4 +326,8 @@ dialog::backdrop { background: rgb(0 0 0 / 0.72); }
 .people-picked { font-size: var(--fs-sm); font-variant-numeric: tabular-nums; color: var(--muted); }
 .face-view { max-width: calc(100vw - 32px); max-height: calc(100dvh - 32px); border-radius: var(--radius-lg); overflow: hidden; }
 .face-view[open] { display: grid; justify-items: center; gap: var(--space-sm); padding: var(--space-sm); }
-.face-view img { display: block; min-width: min(60vw, 240px); min-height: 160px; max-width: 100%; max-height: calc(100dvh - 120px); object-fit: contain; }
+.face-view-pic { position: relative; }
+.face-view img { display: block; max-width: 100%; max-height: calc(100dvh - 120px); }
+.face-box { position: absolute; border: 3px solid var(--accent); border-radius: var(--radius-md); outline: 2px solid var(--bg); pointer-events: none; }
+.face-box[hidden] { display: none; }
+#people-delete-list { margin: 0; padding-inline-start: 1.2em; }

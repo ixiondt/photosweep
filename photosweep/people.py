@@ -3,26 +3,44 @@ answers. Every read needs an operator; every write passes gate.mutation and
 writes an audit row with it (ids and counts, never a name: the log outlives
 `faces --forget`). With FACES off every route says 404.
 
-Nothing here changes a picture or Nextcloud. The models are never loaded in
-this process; faces.py does the grouping and guessing.
+Only /api/people/delete touches a picture: the owner's reviewed choice, sent
+to the Nextcloud trash by the same code as every other delete. The models are
+never loaded in this process; faces.py does the grouping and guessing.
+
+Groups are rebuilt as the scan goes, under an open page. So naming and ignoring
+take the face ids the page showed, never a group id.
 """
 import os
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse
+from starlette.concurrency import run_in_threadpool
 
-from . import config, db, faces
+from . import config, db, faces, writes
 from .gate import api_error, conn, ids_from, mutation, operator
 
 router = APIRouter()
 IDS_MAX = 500
+GROUP_MAX = 20000  # a whole group's face ids in one request
 PAGE_MAX = 200
 NAME_MAX = 60
 COVERS = 6
-KINDS = {  # what a list of faces can hold; each takes the one id after it
-    "group": ("f.group_id = ? AND f.person_id IS NULL AND f.ignored = 0", "f.group_rank"),
-    "person": ("f.person_id = ?", "f.id"),
-    "guess": ("f.guess_id = ? AND f.person_id IS NULL AND f.ignored = 0", "(f.guess_alt IS NOT NULL), f.guess_sim DESC, f.id"),
+
+# Groups at least half of which are guessed to be one person: one question for
+# the group, not one for each face.
+LIKELY = ("SELECT g.group_id FROM faces g WHERE g.group_id IS NOT NULL AND g.person_id IS NULL AND g.ignored = 0 "
+          "AND g.file_id IN (SELECT id FROM files WHERE " + db.LIVE + ") GROUP BY g.group_id "
+          "HAVING count(*) >= :least AND 2 * sum(g.guess_id IS :id) >= count(*)")
+KINDS = {  # what a list of faces can hold: which faces, whether one is twice in a picture, and the order
+    "group": ("f.group_id = :id AND f.person_id IS NULL AND f.ignored = 0",
+              "EXISTS (SELECT 1 FROM faces o WHERE o.file_id = f.file_id AND o.id != f.id AND o.group_id = f.group_id "
+              "AND o.person_id IS NULL AND o.ignored = 0)", "twice DESC, f.group_rank DESC"),  # doubtful first
+    "person": ("f.person_id = :id",
+               "EXISTS (SELECT 1 FROM faces o WHERE o.file_id = f.file_id AND o.id != f.id AND o.person_id = f.person_id)",
+               "twice DESC, f.id"),
+    "guess": (f"f.guess_id = :id AND f.person_id IS NULL AND f.ignored = 0 "
+              f"AND (f.group_id IS NULL OR f.group_id NOT IN ({LIKELY}))",
+              "0", "(f.guess_alt IS NOT NULL), f.guess_sim DESC, f.id"),
 }
 
 
@@ -69,15 +87,45 @@ def _groups(c, limit, offset):
     rows = c.execute(f"SELECT f.group_id gid, count(*) n, count(DISTINCT f.file_id) pics FROM faces f WHERE {where} "
                      "GROUP BY f.group_id HAVING n >= ? ORDER BY n DESC, gid LIMIT ? OFFSET ?",
                      (config.FACE_GROUP_MIN, limit, offset)).fetchall()
-    out = []
-    for r in rows:
-        ids = [x["id"] for x in c.execute(f"SELECT f.id FROM faces f WHERE f.group_id=? AND {faces.UNNAMED} "
-                                          f"AND {faces.ON_DISK} ORDER BY f.group_rank", (r["gid"],))]
-        # from the most typical to the least, so a stranger mixed in shows here
-        step = (len(ids) - 1) / max(1, min(COVERS, len(ids)) - 1)
-        out.append({"id": r["gid"], "faces": r["n"], "pictures": r["pics"],
-                    "covers": [ids[round(i * step)] for i in range(min(COVERS, len(ids)))]})
-    return out
+    return [_group(c, r) for r in rows]
+
+
+def _group_ids(c, gid):
+    return [x["id"] for x in c.execute(f"SELECT f.id FROM faces f WHERE f.group_id=? AND {faces.UNNAMED} "
+                                       f"AND {faces.ON_DISK} ORDER BY f.group_rank", (gid,))]
+
+
+def _group(c, r):
+    ids = _group_ids(c, r["gid"])
+    # from the most typical to the least, so a stranger mixed in shows here
+    step = (len(ids) - 1) / max(1, min(COVERS, len(ids)) - 1)
+    return {"id": r["gid"], "faces": r["n"], "pictures": r["pics"], "ids": ids,
+            "covers": [ids[round(i * step)] for i in range(min(COVERS, len(ids)))]}
+
+
+def _group_now(c, gid, face):
+    """The group `gid`, or once it has been rebuilt, the one `face` is in now."""
+    if not face or c.execute(f"SELECT 1 FROM faces f WHERE f.group_id=? AND {faces.UNNAMED} LIMIT 1", (gid,)).fetchone():
+        return gid
+    r = c.execute(f"SELECT f.group_id g FROM faces f WHERE f.id=? AND {faces.UNNAMED}", (face,)).fetchone()
+    return r["g"] if r and r["g"] else gid
+
+
+def _chunks(ids, n=500):
+    return (ids[i:i + n] for i in range(0, len(ids), n))
+
+
+def _marks(ids):
+    return ",".join("?" * len(ids))
+
+
+def _faces_body(body):
+    return ids_from({"ids": body.get("faces")}, GROUP_MAX)
+
+
+def _unnamed(c, ids):
+    return [r["id"] for part in _chunks(ids) for r in c.execute(
+        f"SELECT f.id FROM faces f WHERE f.id IN ({_marks(part)}) AND {faces.UNNAMED}", part)]
 
 
 def group_count(c):
@@ -110,7 +158,9 @@ def people(request: Request):
             "guesses": g.get(p["id"], 0)} for p in c.execute("SELECT id, name FROM people")]
     out.sort(key=lambda p: (-p["pictures"], p["name"].lower()))
     unnamed = c.execute(f"SELECT count(*) FROM faces f WHERE {faces.UNNAMED} AND {faces.ON_DISK}").fetchone()[0]
-    return {"people": out, "scan": {"total": total, "done": done}, "groups": group_count(c), "unnamed": unnamed}
+    ign = c.execute("SELECT coalesce(sum(ignored = 1), 0), coalesce(sum(ignored = 2), 0) FROM faces").fetchone()
+    return {"people": out, "scan": {"total": total, "done": done}, "groups": group_count(c), "unnamed": unnamed,
+            "ignored": {"yours": ign[0], "matched": ign[1]}}
 
 
 @router.get("/api/people/groups")
@@ -121,21 +171,79 @@ def groups(request: Request, offset: int = 0, limit: int = 24):
 
 
 @router.get("/api/people/faces")
-def face_list(request: Request, kind: str, id: int, offset: int = 0, limit: int = 120):
-    """The faces of a group, of a person, or guessed to be a person."""
+def face_list(request: Request, kind: str, id: int, face: int = 0, offset: int = 0, limit: int = 120):
+    """The faces of a group, of a person, or guessed to be a person. For a
+    group, `ids` is every face of it and `face` finds it again after a rebuild."""
     operator(request)
     _on()
     if kind not in KINDS:
         raise HTTPException(status_code=400, detail="unknown kind")
-    where, order = KINDS[kind]
+    where, twice, order = KINDS[kind]
     where = f"{where} AND {faces.ON_DISK}"
     c = conn()
-    total = c.execute(f"SELECT count(*) FROM faces f WHERE {where}", (id,)).fetchone()[0]
-    rows = c.execute("SELECT f.id, f.file_id, round(100 * f.guess_sim) sim, a.name alt, p.year FROM faces f "
+    if kind == "group":
+        id = _group_now(c, id, face)
+    arg = {"id": id, "least": config.FACE_GROUP_MIN, "n": max(1, min(int(limit), PAGE_MAX)), "o": max(0, int(offset))}
+    total = c.execute(f"SELECT count(*) FROM faces f WHERE {where}", arg).fetchone()[0]
+    rows = c.execute(f"SELECT f.id, f.file_id, f.x, f.y, f.w, f.h, round(100 * f.guess_sim) sim, a.name alt, p.year, "
+                     f"{twice} twice FROM faces f "
                      "JOIN files p ON p.id = f.file_id LEFT JOIN people a ON a.id = f.guess_alt "
-                     f"WHERE {where} ORDER BY {order} LIMIT ? OFFSET ?",
-                     (id, max(1, min(int(limit), PAGE_MAX)), max(0, int(offset)))).fetchall()
-    return {"faces": [dict(r) for r in rows], "total": total}
+                     f"WHERE {where} ORDER BY {order} LIMIT :n OFFSET :o", arg).fetchall()
+    out = {"id": id, "faces": [dict(r) for r in rows], "total": total}
+    if kind == "group":
+        out["ids"] = _group_ids(c, id)
+    return out
+
+
+@router.get("/api/people/likely")
+def likely(request: Request, id: int):
+    """Whole groups that are probably this person, largest first."""
+    operator(request)
+    _on()
+    c = conn()
+    rows = c.execute(f"SELECT f.group_id gid, count(*) n, count(DISTINCT f.file_id) pics FROM faces f "
+                     f"WHERE {faces.UNNAMED} AND {faces.ON_DISK} AND f.group_id IN ({LIKELY}) "
+                     "GROUP BY f.group_id ORDER BY n DESC, gid LIMIT 60",
+                     {"id": id, "least": config.FACE_GROUP_MIN}).fetchall()
+    return {"groups": [_group(c, r) for r in rows]}
+
+
+def _photos(c, kind, id, face):
+    """The pictures a group or a person is in, each with who else is there:
+    "solo" (no other face found), "others" (other faces, nobody named) or
+    "named" (someone else you named, or a picture you kept)."""
+    if kind not in ("group", "person"):
+        raise HTTPException(status_code=400, detail="kind must be group or person")
+    if kind == "group":
+        id = _group_now(c, id, face)
+    rows = c.execute(f"SELECT f.id, f.file_id FROM faces f WHERE {KINDS[kind][0]} AND {faces.ON_DISK}",
+                     {"id": id}).fetchall()
+    theirs = {r["id"] for r in rows}
+    files = sorted({r["file_id"] for r in rows})
+    name = {r["id"]: r["name"] for r in c.execute("SELECT id, name FROM people")}
+    out = []
+    for part in _chunks(files):
+        there = {}
+        for r in c.execute(f"SELECT id, file_id, person_id FROM faces WHERE file_id IN ({_marks(part)})", part):
+            there.setdefault(r["file_id"], []).append(r)
+        for p in c.execute(f"SELECT id, year, kept FROM files WHERE id IN ({_marks(part)})", part):
+            them = [r for r in there[p["id"]] if r["id"] in theirs]
+            rest = [r for r in there[p["id"]] if r["id"] not in theirs]
+            who = sorted({name[r["person_id"]] for r in rest if r["person_id"]})
+            # found twice in one picture: one of the two is someone else
+            others = len(rest) + len(them) - 1
+            out.append({"id": p["id"], "year": p["year"], "kept": p["kept"], "others": others, "names": who,
+                        "bucket": "named" if who or p["kept"] else "others" if others else "solo"})
+    return id, out
+
+
+@router.get("/api/people/photos")
+def photos(request: Request, kind: str, id: int, face: int = 0):
+    """Whole pictures to look through before deleting any."""
+    operator(request)
+    _on()
+    id, out = _photos(conn(), kind, id, face)
+    return {"id": id, "photos": out}
 
 
 @router.get("/face/{face_id}")
@@ -152,20 +260,19 @@ def face(request: Request, face_id: int):
 
 @router.post("/api/people/name")
 async def name_group(request: Request):
-    """Name every face of a group except those in `except`. A name already in
-    use adds the group to that person. The faces left out are marked "not
-    them" and go back to the unnamed."""
+    """Name the group's `faces` except those in `except`. A name already in
+    use adds them to that person. The faces left out are marked "not them" and
+    go back to the unnamed. One already named or ignored elsewhere is left."""
     who, body = await mutation(request)
     _on()
-    name, gid = _name(body), _id(body, "group")
-    out = ids_from({"ids": body["except"]}, IDS_MAX) if body.get("except") else []
+    name, asked = _name(body), _faces_body(body)
+    out = ids_from({"ids": body["except"]}, GROUP_MAX) if body.get("except") else []
     c = conn()
     with db.immediate(c):
-        ids = [r["id"] for r in c.execute(
-            f"SELECT f.id FROM faces f WHERE f.group_id=? AND {faces.UNNAMED}", (gid,))]
+        ids = _unnamed(c, asked)
         todo = [(i,) for i in ids if i not in set(out)]
         if not todo:
-            return api_error(409, "GROUP_CHANGED", "That group has been rebuilt. The list is refreshed.")
+            return api_error(409, "GROUP_CHANGED", "Those faces already have an answer. The list is refreshed.")
         person, shown, new = _person_for(c, name)
         c.executemany(f"UPDATE faces SET person_id={int(person)}, group_id=NULL, group_rank=NULL, guess_id=NULL, "
                       "guess_sim=NULL, guess_alt=NULL WHERE id=?", todo)
@@ -179,28 +286,30 @@ async def name_group(request: Request):
 
 @router.post("/api/people/ignore")
 async def ignore_group(request: Request):
-    """Strangers, posters, dolls: the group is not shown again."""
+    """Strangers, posters, dolls: these faces are not shown again."""
     who, body = await mutation(request)
     _on()
-    gid = _id(body, "group")
+    asked = _faces_body(body)
     c = conn()
     with db.immediate(c):
-        n = c.execute("UPDATE faces SET ignored=1, group_id=NULL, group_rank=NULL, guess_id=NULL, guess_sim=NULL, "
-                      "guess_alt=NULL WHERE group_id=? AND person_id IS NULL AND ignored=0", (gid,)).rowcount
+        todo = _unnamed(c, asked)
+        n = len(todo)
         if not n:
-            return api_error(409, "GROUP_CHANGED", "That group has been rebuilt. The list is refreshed.")
+            return api_error(409, "GROUP_CHANGED", "Those faces already have an answer. The list is refreshed.")
+        c.executemany("UPDATE faces SET ignored=1, group_id=NULL, group_rank=NULL, guess_id=NULL, guess_sim=NULL, "
+                      "guess_alt=NULL WHERE id=?", [(i,) for i in todo])
         db.audit(c, who, "people-ignore", {"faces": n})
     return {"faces": n}
 
 
 @router.post("/api/people/unignore")
 async def unignore(request: Request):
-    """Bring every ignored face back; the next grouping shows them again."""
+    """Bring every ignored face back, matched ones too; the next grouping shows them again."""
     who, _ = await mutation(request)
     _on()
     c = conn()
     with db.immediate(c):
-        n = c.execute("UPDATE faces SET ignored=0 WHERE ignored=1").rowcount
+        n = c.execute("UPDATE faces SET ignored=0 WHERE ignored!=0").rowcount
         db.set_setting(c, "faces_grouped_to", 0)  # everything unnamed counts as new: regroup
         db.audit(c, who, "people-unignore", {"faces": n})
     return {"faces": n}
@@ -264,3 +373,29 @@ async def remove(request: Request):
         faces.names_changed(c)
         db.audit(c, who, "people-remove", {"person": pid, "faces": n})
     return {"faces": n}
+
+
+@router.post("/api/people/delete")
+async def delete_photos(request: Request):
+    """Send reviewed pictures to the Nextcloud trash. The server works out again
+    who is in each: one this group or person is no longer in is skipped, and one
+    chosen in bulk is skipped if it now holds someone named or was kept."""
+    who, body = await mutation(request)
+    _on()
+    kind, target = body.get("kind"), _id(body, "id")
+    face = body.get("face") if isinstance(body.get("face"), int) else 0
+    ids = ids_from(body, writes.DELETE_MAX)
+    bulk = set(ids_from({"ids": body["bulk"]}, writes.DELETE_MAX)) if body.get("bulk") else set()
+    password = config.read_secret(config.NC_SECRET_FILE)
+    if not password or not config.nextcloud_configured():
+        return api_error(409, "NEXTCLOUD_NOT_CONFIGURED", "Save a Nextcloud app password first.")
+    c = conn()
+    bucket = {p["id"]: p["bucket"] for p in _photos(c, kind, target, face)[1]}
+    todo = [i for i in ids if i in bucket and not (i in bulk and bucket[i] == "named")]
+    skipped = [i for i in ids if i not in set(todo)]
+    with db.immediate(c):
+        db.audit(c, who, "people-delete", {"kind": kind, "id": target, "asked": len(ids), "bulk": len(bulk),
+                                           "skipped": skipped})
+    res = (await run_in_threadpool(writes._delete_batch, who, todo, password)) if todo else \
+        {"deleted": 0, "gone": 0, "failed": 0, "failedIds": []}
+    return {**res, "skipped": len(skipped), "skippedIds": skipped}

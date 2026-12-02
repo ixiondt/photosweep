@@ -132,6 +132,30 @@ def tidy(conn):
 
 # --------------------------------------------------- grouping and guessing ----
 
+def match_ignored(conn):
+    """Hide new faces that are the ones the owner ignored (a doll, a poster, a
+    stranger). Much stricter than a guess, and never a face at least as alike to
+    someone named. ignored=2 marks these; only the owner's own ignores (1) are
+    matched against, so a mistake cannot spread. Returns faces hidden."""
+    refs = conn.execute("SELECT id, vec FROM faces WHERE ignored=1 ORDER BY id").fetchall()
+    rows = conn.execute(f"SELECT f.id, f.vec FROM faces f WHERE {UNNAMED} ORDER BY f.id").fetchall()
+    if len(refs) < config.FACE_GROUP_MIN or not rows:
+        return 0
+    refs = [refs[int(i)] for i in np.linspace(0, len(refs) - 1, min(len(refs), 5 * REFERENCES))]
+    X = matrix(rows)
+    _, s = facegroup.guess(X, matrix(refs), np.zeros(len(refs), int))
+    s = s[:, 0]
+    named = references(conn)
+    if named:
+        _, t = facegroup.guess(X, matrix(named), np.array([r["person_id"] for r in named]))
+        s = np.where(t.max(1) >= s, -1.0, s)
+    hide = [(rows[k]["id"],) for k in np.nonzero(s >= config.FACE_IGNORE_CUT)[0]]
+    with db.immediate(conn):
+        conn.executemany("UPDATE faces SET ignored=2, group_id=NULL, group_rank=NULL, guess_id=NULL, guess_sim=NULL, "
+                         "guess_alt=NULL WHERE id=? AND person_id IS NULL AND ignored=0", hide)
+    return len(hide)
+
+
 def regroup(conn):
     """Rebuild the groups of unnamed faces. Returns (faces, groups)."""
     upto = conn.execute("SELECT coalesce(max(id), 0) FROM faces").fetchone()[0]
@@ -178,10 +202,12 @@ def references(conn):
 def reguess(conn):
     """Guess who each unnamed face is, from the named ones. Returns how many
     faces carry a guess. A guess needs FACE_GUESS_CUT; a person the owner has
-    said no to for that face is passed over; guess_alt names a runner-up within
-    FACE_GUESS_MARGIN, which the page shows as a close call."""
+    said no to for that face is passed over, and so is anyone already named in
+    the same picture; two faces of one picture never both get the same person.
+    guess_alt names a runner-up within FACE_GUESS_MARGIN, which the page shows
+    as a close call."""
     named = references(conn)
-    rows = conn.execute(f"SELECT f.id, f.vec FROM faces f WHERE {UNNAMED} ORDER BY f.id").fetchall()
+    rows = conn.execute(f"SELECT f.id, f.file_id, f.vec FROM faces f WHERE {UNNAMED} ORDER BY f.id").fetchall()
     sets = []
     if named and rows:
         people, scores = facegroup.guess(matrix(rows), matrix(named), np.array([r["person_id"] for r in named]))
@@ -190,11 +216,23 @@ def reguess(conn):
         for r in conn.execute("SELECT face_id, person_id FROM face_no"):
             if r["face_id"] in at and r["person_id"] in col:
                 scores[at[r["face_id"]], col[r["person_id"]]] = -1.0
+        there = {}
+        for r in conn.execute("SELECT DISTINCT file_id, person_id FROM faces WHERE person_id IS NOT NULL"):
+            there.setdefault(r["file_id"], []).append(r["person_id"])
+        for k, r in enumerate(rows):
+            for p in there.get(r["file_id"], ()):
+                if p in col:
+                    scores[k, col[p]] = -1.0
+        top = {}  # (picture, person) -> the most alike face there
+        for k, r in enumerate(rows):
+            b = int(np.argmax(scores[k]))
+            if (r["file_id"], b) not in top or scores[k, b] > scores[top[r["file_id"], b], b]:
+                top[r["file_id"], b] = k
         order = np.argsort(-scores, axis=1)
         for k, r in enumerate(rows):
             best = order[k, 0]
             s = float(scores[k, best])
-            if s < config.FACE_GUESS_CUT:
+            if s < config.FACE_GUESS_CUT or top[r["file_id"], int(best)] != k:
                 continue
             alt = None
             if len(people) > 1 and s - float(scores[k, order[k, 1]]) < config.FACE_GUESS_MARGIN:
@@ -257,9 +295,11 @@ def step(conn, net, state):
     if new >= GROUP_EVERY or (new and not rows):
         t = time.monotonic()
         tidy(conn)
+        hidden = match_ignored(conn)
         faces, groups = regroup(conn)
         guesses = reguess(conn)
-        log.info("grouped faces=%d groups=%d guesses=%d in %.1fs", faces, groups, guesses, time.monotonic() - t)
+        log.info("grouped faces=%d groups=%d guesses=%d matched_ignored=%d in %.1fs", faces, groups, guesses, hidden,
+                 time.monotonic() - t)
         return True
     return bool(rows)
 

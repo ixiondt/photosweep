@@ -242,3 +242,41 @@ def test_the_service_refuses_to_start_unless_switched_on(monkeypatch):
     monkeypatch.setattr(config, "FACES", False)
     with pytest.raises(SystemExit):
         faces.run()
+
+
+def test_nobody_is_guessed_twice_in_one_picture(lib):
+    lib.execute("INSERT INTO people (id, name, created_at) VALUES (1,'Ann','x')")
+    for v in shots(person(1), 8, 0.6, 3):
+        add_face(lib, v, person_id=1)
+    a, b, c = (add_face(lib, v) for v in shots(person(1), 3, 0.6, 5))
+    lib.execute("UPDATE faces SET file_id=(SELECT file_id FROM faces WHERE id=?), x=.5 WHERE id=?", (a, b))
+    lib.execute("UPDATE faces SET file_id=(SELECT min(file_id) FROM faces), x=.5 WHERE id=?", (c,))
+    faces.reguess(lib)
+    guessed = {r[0] for r in lib.execute("SELECT id FROM faces WHERE guess_id=1")}
+    assert len(guessed & {a, b}) == 1 and c not in guessed  # c's picture already has Ann
+
+
+def test_new_faces_matching_ignored_ones_are_hidden_but_not_someone_named(lib):
+    doll = person(1)
+    for v in shots(doll, 8, 0.9, 3):
+        lib.execute("UPDATE faces SET ignored=1 WHERE id=?", (add_face(lib, v),))
+    again = add_face(lib, shots(doll, 1, 0.9, 4)[0])
+    child = add_face(lib, shots(look_alike(doll, 0.5, 5), 1, 0.9, 6)[0])
+    assert faces.match_ignored(lib) == 1
+    state = dict(lib.execute("SELECT id, ignored FROM faces WHERE id IN (?,?)", (again, child)).fetchall())
+    assert state == {again: 2, child: 0}
+    # the same face, once someone named is at least as alike, is left alone
+    lib.execute("UPDATE faces SET ignored=0 WHERE id=?", (again,))
+    lib.execute("INSERT INTO people (id, name, created_at) VALUES (1,'Ann','x')")
+    for _ in range(5):
+        vec = np.frombuffer(lib.execute("SELECT vec FROM faces WHERE id=?", (again,)).fetchone()[0], np.float16)
+        add_face(lib, vec, person_id=1)
+    assert faces.match_ignored(lib) == 0
+
+
+
+def test_only_the_owners_ignores_are_matched_against(lib):
+    for v in shots(person(1), 8, 0.9, 3):
+        lib.execute("UPDATE faces SET ignored=2 WHERE id=?", (add_face(lib, v),))
+    add_face(lib, shots(person(1), 1, 0.9, 4)[0])
+    assert faces.match_ignored(lib) == 0

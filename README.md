@@ -426,17 +426,32 @@ once. [YuNet](https://huggingface.co/opencv/face_detection_yunet) (MIT) finds
 the faces, [AuraFace](https://huggingface.co/fal/AuraFace-v1) (Apache-2.0) turns
 each into an embedding, and look-alike faces are grouped. The **People** tab
 shows the groups, largest first, each with six faces running from its most
-typical to its least, so a stranger mixed in shows. You name a group, leaving
-out any face that does not belong, or ignore it. Every other face close to
-someone you have named is then listed under **To check**, and you say yes or no.
+typical to its least, so a stranger mixed in shows: tap a face to leave it out,
+or **See all**, where the least alike come first. Then name the group, or ignore
+it. Faces close to someone you have named are listed under **To check**; a group
+that is mostly them is asked about once, as a group. Naming acts on the faces
+the page showed, so a regroup while you look costs nothing.
 
 - **Nothing is named without you.** The machine only groups and suggests.
 - **Look-alikes are the hard part** (siblings, a parent and child). Groups join
   on their average likeness, so one in-between face cannot chain two people
   together, and a face nearly as close to a second person is marked (*or Ben?*),
-  listed last, and never taken by the bulk select.
-- **No photo is changed, and nothing is written to Nextcloud.** Sending the names
-  to Nextcloud is not built yet.
+  listed last, and never taken by the bulk select. That bulk select appears once
+  five people are named, since with fewer there is nobody to be a close call
+  with, and takes only faces at least 50% alike.
+- **One picture, several people.** Each face is named on its own. Nobody is
+  suggested twice in one picture, or where they are already named, and a face
+  found twice in one picture within a group is marked *twice in photo*.
+- **Ignored faces stay ignored.** A doll or a poster found again is hidden if it
+  is very close to the faces you ignored (`FACE_IGNORE_CUT` 0.60, a chosen
+  figure, not a measured one) and closer to them than to anyone named. The page
+  says how many, and **Bring back ignored groups** undoes it all.
+- **Deleting someone's photos.** **Review photos to delete** shows whole
+  pictures in three parts: no other face found, other faces but nobody named, and
+  someone named or a picture you kept. Nothing starts selected, and no bulk button
+  reaches the third part, which the server enforces as well. They go to Deleted
+  files in Nextcloud. A face the scan missed is not counted, so look first.
+- **No names are written to Nextcloud.** Sending them there is not built yet.
 - **Forgetting.** A deleted picture's faces are deleted within ten minutes. To
   remove all of it, names and crops too: stop the `faces` service, then
   `docker compose run --rm scanner python -m photosweep.faces --forget`. Backups

@@ -150,8 +150,18 @@
   </div>
 </dialog>
 
+<dialog id="people-delete" class="panel" aria-labelledby="people-delete-title">
+  <h2 id="people-delete-title">Delete photos?</h2>
+  <ul id="people-delete-list"></ul>
+  <p>They go to Deleted files in Nextcloud. You can restore them there until it is emptied.</p>
+  <div class="panel-buttons">
+    <button class="btn btn-secondary" id="people-delete-cancel" type="button">Cancel</button>
+    <button class="btn btn-danger" id="people-delete-ok" type="button">Move to Deleted files</button>
+  </div>
+</dialog>
+
 <dialog id="face-view" class="face-view" aria-label="The whole photo">
-  <img id="face-view-img" alt="The whole photo">
+  <div class="face-view-pic"><img id="face-view-img" alt="The whole photo"><span id="face-view-box" class="face-box" hidden></span></div>
   <button class="btn btn-secondary" id="face-view-close" type="button">Close</button>
 </dialog>
 
