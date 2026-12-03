@@ -35,9 +35,11 @@ WANTED = (f"{db.LIVE} AND dhash IS NOT NULL AND (coalesce(category, 'photo') = '
 # A face on the page: its picture is still in the library.
 ON_DISK = "f.file_id IN (SELECT id FROM files WHERE " + db.LIVE + ")"
 UNNAMED = "f.person_id IS NULL AND f.ignored = 0"
-# A face the owner drew, where the detector found none, has score 0 and no real
-# embedding: it is always named, and is never grouped, guessed or learned from.
-DRAWN = "score = 0"
+# A face the owner drew keeps score -1 until the scanner re-detects inside the
+# box (embed_drawn): it then becomes a real face (score > 0, learned from) or, if
+# no face is there, a plain drawn one (score 0). While score <= 0 it has no usable
+# embedding, so it is always named and is never grouped, guessed or learned from.
+DRAWN = "score <= 0"
 GROUP_EVERY = 2000  # new faces before the groups are rebuilt while the first pass runs
 REFERENCES = 400    # faces of one person a guess compares against, spread over the library
 
@@ -115,6 +117,55 @@ def _drop_crops(ids):
             os.remove(crop_path(i))
         except FileNotFoundError:
             pass
+
+
+def embed_drawn(conn, net, batch=8):
+    """Give faces the owner drew the embedding their box lacked, by re-detecting
+    inside the box at full resolution (facenet.detect_in_box). On success the
+    face becomes real (score > 0): a reference, learned from and guessed against,
+    with a sharper crop replacing the owner's. When no face is found there it
+    settles to a plain drawn face (score 0), named-only as before. Returns how
+    many pending faces were resolved; bumps names_changed when any gained an
+    embedding, so the new reference is guessed from."""
+    rows = conn.execute(
+        "SELECT f.id, f.x, f.y, f.w, f.h, p.rel FROM faces f JOIN files p ON p.id = f.file_id "
+        f"WHERE f.score = -1 AND {db.LIVE} ORDER BY f.id LIMIT ?", (batch,)).fetchall()
+    if not rows:
+        return 0
+    root = os.path.realpath(config.PICS_ROOT)
+    embedded = resolved = 0
+    for r in rows:
+        if _stop:
+            break
+        full = os.path.realpath(os.path.join(root, r["rel"]))
+        res = None
+        if full.startswith(root + os.sep):
+            try:
+                res = net.detect_in_box(full, (r["x"], r["y"], r["w"], r["h"]))
+            except FileNotFoundError:
+                if not os.path.isdir(root) or not os.listdir(root):
+                    # the mount is down, not the picture gone: stop, settle nothing
+                    raise RuntimeError(f"{root} is missing or empty; is the mount up?")
+            except Exception as exc:  # a decoder failure or a face that will not embed is this file's problem
+                log.warning("embed_drawn failed id=%d err=%s", r["id"], type(exc).__name__)
+        done = 0
+        with db.immediate(conn):
+            if res is None:
+                resolved += conn.execute("UPDATE faces SET score=0 WHERE id=? AND score=-1", (r["id"],)).rowcount
+            else:
+                done = conn.execute("UPDATE faces SET score=?, vec=?, x=?, y=?, w=?, h=? WHERE id=? AND score=-1",
+                                    (res["score"], pack(res["vec"]), *res["box"], r["id"])).rowcount
+        if done:
+            path = crop_path(r["id"])
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "wb") as out:
+                out.write(res["crop"])
+            embedded += 1
+            resolved += 1
+    if embedded:
+        with db.immediate(conn):
+            names_changed(conn)
+    return resolved
 
 
 def drop_unnamed_drawn(conn):
@@ -293,6 +344,8 @@ def step(conn, net, state):
         n = reguess(conn)
         state["named"] = version
         log.info("guesses=%d in %.1fs", n, time.monotonic() - t)
+        return True
+    if not _stop and embed_drawn(conn, net):
         return True
     rows = next_files(conn)
     for r in rows:

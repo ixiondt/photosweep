@@ -116,6 +116,27 @@ class FakeNet:
 ONE = [{"box": [.1, .1, .2, .2], "score": .9, "vec": person(1), "crop": b"jpeg"}]
 
 
+class DrawNet:
+    """Stands in for FaceNet.detect_in_box: hands back a canned result (a dict,
+    None for 'no face found there', or an Exception to raise)."""
+    def __init__(self, result):
+        self.result, self.asked = result, []
+
+    def detect_in_box(self, path, box):
+        self.asked.append((os.path.basename(path), box))
+        if isinstance(self.result, Exception):
+            raise self.result
+        return self.result
+
+
+def add_drawn(conn, person_id, rel="drawn.jpg"):
+    """A face the owner drew: pending (score -1), named, placeholder embedding."""
+    fid = add_file(conn, rel)
+    conn.execute("UPDATE files SET face_scan='v' WHERE id=?", (fid,))
+    return conn.execute("INSERT INTO faces (file_id, x, y, w, h, score, vec, person_id) "
+                        "VALUES (?,.3,.3,.1,.1,-1,?,?)", (fid, bytes(2 * DIM), person_id)).lastrowid
+
+
 def test_only_photos_and_kept_pictures_are_scanned(lib):
     want = [add_file(lib, "a.jpg"), add_file(lib, "b.png", category="screenshot", kept=1),
             add_file(lib, "c.jpg", status="pending", category=None)]
@@ -206,6 +227,54 @@ def test_references_are_capped_and_spread(lib, monkeypatch):
     ids = [add_face(lib, v, person_id=1) for v in shots(person(1), 21, 0.6, 2)]
     got = [r["id"] for r in faces.references(lib)]
     assert len(got) == 5 and got[0] == ids[0] and got[-1] == ids[-1]
+
+
+def test_a_drawn_face_is_embedded_by_redetection_and_becomes_a_reference(lib):
+    lib.execute("INSERT INTO people (id, name, created_at) VALUES (1,'Ann','x')")
+    fid = add_drawn(lib, person_id=1)
+    assert faces.references(lib) == []  # pending: placeholder vec, not yet a reference
+    net = DrawNet({"box": [.25, .25, .12, .12], "vec": person(7), "crop": b"newjpeg", "score": .72})
+    assert faces.embed_drawn(lib, net) == 1
+    row = lib.execute("SELECT score, vec, x FROM faces WHERE id=?", (fid,)).fetchone()
+    assert row["score"] == pytest.approx(.72) and row["x"] == pytest.approx(.25)
+    assert len(row["vec"]) == 2 * DIM and row["vec"] != bytes(2 * DIM)
+    assert open(faces.crop_path(fid), "rb").read() == b"newjpeg"  # the sharper crop replaced the owner's
+    assert [r["id"] for r in faces.references(lib)] == [fid]  # now learned from
+    assert int(db.get_setting(lib, "faces_named", "0")) == 1  # a new reference to guess from
+    assert faces.embed_drawn(lib, net) == 0 and net.asked and len(net.asked) == 1  # nothing left pending
+
+
+def test_a_drawn_face_with_no_face_found_settles_to_plain_drawn(lib):
+    lib.execute("INSERT INTO people (id, name, created_at) VALUES (1,'Ann','x')")
+    fid = add_drawn(lib, person_id=1)
+    assert faces.embed_drawn(lib, DrawNet(None)) == 1
+    assert lib.execute("SELECT score FROM faces WHERE id=?", (fid,)).fetchone()[0] == 0  # plain drawn
+    assert faces.references(lib) == [] and not os.path.exists(faces.crop_path(fid))
+    assert int(db.get_setting(lib, "faces_named", "0")) == 0  # nothing new to guess from
+    assert faces.embed_drawn(lib, DrawNet(None)) == 0  # settled, not retried
+
+
+def test_an_unembeddable_face_settles_without_taking_down_the_scan(lib):
+    lib.execute("INSERT INTO people (id, name, created_at) VALUES (1,'Ann','x')")
+    fid = add_drawn(lib, person_id=1)
+    assert faces.embed_drawn(lib, DrawNet(ValueError("the five points are one point"))) == 1
+    assert lib.execute("SELECT score FROM faces WHERE id=?", (fid,)).fetchone()[0] == 0
+
+
+def test_the_service_drains_a_pending_drawn_face_before_scanning(lib):
+    lib.execute("INSERT INTO people (id, name, created_at) VALUES (1,'Ann','x')")
+    fid = add_drawn(lib, person_id=1)
+    net = DrawNet({"box": [.3, .3, .1, .1], "vec": person(7), "crop": b"j", "score": .6})
+    assert faces.step(lib, net, {"named": db.get_setting(lib, "faces_named", "0")}) is True
+    assert lib.execute("SELECT score FROM faces WHERE id=?", (fid,)).fetchone()[0] == pytest.approx(.6)
+
+
+def test_an_unnamed_drawn_or_pending_face_is_forgotten(lib):
+    pending = add_drawn(lib, person_id=None)          # score -1, never named
+    settled = add_drawn(lib, person_id=None, rel="d2.jpg")
+    lib.execute("UPDATE faces SET score=0 WHERE id=?", (settled,))  # score 0, plain drawn
+    assert set(faces.drop_unnamed_drawn(lib)) == {pending, settled}
+    assert lib.execute("SELECT count(*) FROM faces").fetchone()[0] == 0
 
 
 def test_deleted_pictures_lose_their_faces_and_gone_ones_keep_them(lib):

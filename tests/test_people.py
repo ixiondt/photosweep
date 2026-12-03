@@ -306,14 +306,15 @@ def test_a_drawn_face_counts_but_teaches_nothing_and_goes_with_its_name(picture)
     r = post(client, "draw", BOX).json()
     assert r["name"] == "Ann" and named(c, r["person"]) == {r["face"]}
     assert client.get(f"/face/{r['face']}", headers=HEAD).status_code == 200
-    assert faces.references(c) == []
+    assert c.execute("SELECT score FROM faces WHERE id=?", (r["face"],)).fetchone()[0] == -1  # pending re-detection
+    assert faces.references(c) == []  # teaches nothing until the scanner embeds it
     assert post(client, "draw", {**BOX, "x": .52}).json()["code"] == "FACE_THERE"
     post(client, "answer", {"ids": [r["face"]], "person": r["person"], "yes": False})
     assert c.execute("SELECT 1 FROM faces WHERE id=?", (r["face"],)).fetchone() is None
     assert client.get(f"/face/{r['face']}", headers=HEAD).status_code == 404
     again = post(client, "draw", BOX).json()
     post(client, "remove", {"person": again["person"]})
-    assert c.execute("SELECT count(*) FROM faces WHERE score=0").fetchone()[0] == 0
+    assert c.execute("SELECT count(*) FROM faces WHERE score <= 0").fetchone()[0] == 0
 
 
 @pytest.mark.parametrize("bad", [{"x": -1}, {"w": 0}, {"x": .9}, {"y": "a"}, {"h": True}, {"w": float("inf")}])

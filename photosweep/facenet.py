@@ -122,6 +122,33 @@ class FaceNet:
             raise ValueError("empty face embedding")
         return v / n
 
+    def detect_in_box(self, path, box, pad=0.6):
+        """Re-detect inside the owner's drawn `box` to win the five landmarks a
+        plain box lacks. The main pass downscales to 1600 and so misses a face
+        that is small in the frame; cropped tight it fills the view and YuNet
+        finds it, with no min-score or min-size floor applied -- the owner has
+        already said a face is here. `box` and the returned box are x, y, w, h
+        as fractions of the picture. Returns a dict of box, vec, crop and score,
+        or None when no detected face overlaps the box."""
+        img, *_ = imaging.open_image(path, 4000)  # draft() only reduces, so this is near-native
+        W, H = img.size
+        bx, by, bw, bh = box[0] * W, box[1] * H, box[2] * W, box[3] * H
+        x0, y0 = max(0, int(bx - bw * pad)), max(0, int(by - bh * pad))
+        x1, y1 = min(W, int(bx + bw * (1 + pad))), min(H, int(by + bh * (1 + pad)))
+        if x1 - x0 < 16 or y1 - y0 < 16:
+            return None
+        sub = img.crop((x0, y0, x1, y1))
+        sw, sh = sub.size
+        bgr = np.ascontiguousarray(np.asarray(sub)[:, :, ::-1])
+        want = (bx - x0, by - y0, bw, bh)  # the owner's box in the crop's own pixels
+        best = max(self.detect(bgr), key=lambda r: iou(r[:4], want), default=None)
+        if best is None or iou(best[:4], want) < 0.1:
+            return None
+        vec = self.embed(bgr, best[4:14].reshape(5, 2))
+        bxp, byp, bwp, bhp = (float(best[i]) for i in range(4))
+        return {"box": [(bxp + x0) / W, (byp + y0) / H, bwp / W, bhp / H], "vec": vec,
+                "crop": crop(sub, [bxp / sw, byp / sh, bwp / sw, bhp / sh]), "score": float(best[14])}
+
     def faces(self, path):
         """Every face worth keeping in one picture: dicts of box (fractions of
         the picture), score, vec and crop (JPEG bytes)."""

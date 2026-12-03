@@ -254,7 +254,7 @@ def photo(request: Request, file_id: int):
     _on()
     rows = conn().execute(
         "SELECT f.id, f.x, f.y, f.w, f.h, f.person_id person, p.name, f.ignored != 0 ignored, g.name guess, "
-        "f.score = 0 drawn FROM faces f LEFT JOIN people p ON p.id = f.person_id LEFT JOIN people g ON g.id = f.guess_id "
+        "f.score <= 0 drawn FROM faces f LEFT JOIN people p ON p.id = f.person_id LEFT JOIN people g ON g.id = f.guess_id "
         "WHERE f.file_id = ? ORDER BY f.x", (file_id,)).fetchall()
     return {"faces": [dict(r) for r in rows]}
 
@@ -404,7 +404,9 @@ def _share(body, key):
 @router.post("/api/people/draw")
 async def draw(request: Request):
     """Add a face the detector missed, where the owner drew it. It counts for
-    that person's photos; it has no embedding, so nothing is learned from it."""
+    that person's photos at once; the face scanner then re-detects inside the box
+    to give it an embedding, and only if that finds no face there does it stay a
+    plain drawn face that nothing is learned from."""
     who, body = await mutation(request)
     _on()
     name, file_id = _name(body), _id(body, "file")
@@ -426,7 +428,7 @@ async def draw(request: Request):
             if facenet.iou((x, y, w, h), tuple(o)) >= 0.4:
                 return api_error(409, "FACE_THERE", "There is already a face there. Tap its box instead.")
         person, shown, new = _person_for(c, name)
-        fid = c.execute("INSERT INTO faces (file_id, x, y, w, h, score, vec, person_id) VALUES (?,?,?,?,?,0,?,?)",
+        fid = c.execute("INSERT INTO faces (file_id, x, y, w, h, score, vec, person_id) VALUES (?,?,?,?,?,-1,?,?)",
                         (file_id, x, y, w, h, bytes(2 * facenet.DIM), person)).lastrowid
         path = faces.crop_path(fid)
         os.makedirs(os.path.dirname(path), exist_ok=True)
