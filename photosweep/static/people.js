@@ -283,6 +283,26 @@ const People = (() => {
     }
   }
 
+  // Page the whole list in one go (the server caps a request at PAGE_MAX), so
+  // the owner reviews everything without tapping "Show more" by the chunk.
+  async function loadAll() {
+    const mine = ++gen;
+    const l = list;
+    try {
+      while (l.faces.length < l.total) {
+        const page = await api(`/api/people/faces?kind=${l.kind}&id=${l.id}&face=${l.face}&limit=${FACES}&offset=${l.faces.length}`);
+        if (mine !== gen || l !== list) return;
+        const have = new Set(l.faces.map((f) => f.id));
+        l.faces = [...l.faces, ...page.faces.filter((f) => !have.has(f.id))];
+        l.total = page.total;
+        if (!page.faces.length) break;  // guard against a never-shrinking tail
+      }
+      if (mine === gen && l === list) renderList();
+    } catch (err) {
+      if (mine === gen) toast(`Could not load faces: ${err.message}`);
+    }
+  }
+
   const HELP = {
     group: "The least alike come first, so look hardest here. Tap any that are someone else, then save a name for the rest, including those further down.",
     person: "Every face you have named. Tap any that are wrong, then press Not them.",
@@ -320,6 +340,8 @@ const People = (() => {
     if (l.faces.length < l.total) {
       const more = button("btn-secondary", `Show more (${fmt(l.total - l.faces.length)} left)`, () => act(more, () => loadList(false)));
       parts.push(more);
+      const all = button("btn-text", `Show all ${fmt(l.total)}`, () => act(all, loadAll));
+      parts.push(all);
     }
     const bar = el("div", "people-pickbar");
     bar.id = "people-pickbar";
