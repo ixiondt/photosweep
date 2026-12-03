@@ -51,6 +51,9 @@ in writing.
     *Mirrored only* shows just the groups holding one, and there *Select all
     mirrored copies* takes the flipped copies and nothing else, never a best
     copy, a Keep or a burst frame.
+- **Names the people in them, if you ask it to.** Off by default. Faces are
+  found and grouped on the CPU, you name a group once, and you confirm the
+  rest: [People](#people).
 - **Narrows a big tab.** Every tab but Duplicates filters by year, from a
   folder named for the year (`2024/`), else a date in the file name, else the
   EXIF capture date; and by source (camera, no camera, messaging apps). Blurry
@@ -405,6 +408,80 @@ turns it off.
 the author's library. No picture, thumbnail, embedding or file name is in
 them, and they are no practical way to recover any.
 
+## People
+
+Off unless you turn it on. A face embedding (512 numbers that identify a face)
+is **biometric data**, about everyone in your photos, so think about whose it is
+before you do, and what your local law says if the library is not just your
+family's. It never leaves the data volume.
+
+```sh
+docker compose run --rm scanner python -m photosweep.fetch_faces /data/models   # about 260 MB, once
+echo FACES=yes >> .env
+docker compose --profile faces up -d
+```
+
+**What happens.** A separate process looks at each photo and kept picture,
+once. [YuNet](https://huggingface.co/opencv/face_detection_yunet) (MIT) finds
+the faces, [AuraFace](https://huggingface.co/fal/AuraFace-v1) (Apache-2.0) turns
+each into an embedding, and look-alike faces are grouped. The **People** tab
+shows the groups, largest first, each with six faces running from its most
+typical to its least, so a stranger mixed in shows: tap a face to leave it out,
+or **See all**, where the least alike come first. Then name the group, or ignore
+it. Faces close to someone you have named are listed under **To check**; a group
+that is mostly them is asked about once, as a group. Naming acts on the faces
+the page showed, so a regroup while you look costs nothing.
+
+- **Nothing is named without you.** The machine only groups and suggests.
+- **Look-alikes are the hard part** (siblings, a parent and child). Groups join
+  on their average likeness, so one in-between face cannot chain two people
+  together, and a face nearly as close to a second person is marked (*or Ben?*),
+  listed last, and never taken by the bulk select. That bulk select appears once
+  five people are named, since with fewer there is nobody to be a close call
+  with, and takes only faces at least 50% alike.
+- **One picture, several people.** Each face is named on its own. Nobody is
+  suggested twice in one picture, or where they are already named, and a face
+  found twice in one picture within a group is marked *twice in photo*.
+- **Fixing one photo.** Open the whole photo and every face found has a box: tap
+  one to name it, change who it is or say not them. **Add a missed face** draws
+  a box by hand; it counts for that person's photos, and since it has no
+  embedding nothing is learned from it. **Merge into** joins two entries for one
+  person, after saying how many photos hold both.
+- **Ignored faces stay ignored.** A doll or a poster found again is hidden if it
+  is very close to the faces you ignored (`FACE_IGNORE_CUT` 0.60, a chosen
+  figure, not a measured one) and closer to them than to anyone named. The page
+  says how many, and **Bring back ignored groups** undoes it all.
+- **Deleting someone's photos.** **Review photos to delete** shows whole
+  pictures in three parts: no other face found, other faces but nobody named, and
+  someone named or a picture you kept. Nothing starts selected, and no bulk button
+  reaches the third part, which the server enforces as well. They go to Deleted
+  files in Nextcloud. A face the scan missed is not counted, so look first.
+- **No names are written to Nextcloud.** Sending them there is not built yet.
+- **Forgetting.** A deleted picture's faces are deleted within ten minutes. To
+  remove all of it, names and crops too: stop the `faces` service, then
+  `docker compose run --rm scanner python -m photosweep.faces --forget`. Backups
+  you have made keep their copy.
+
+**How the cut-offs were chosen.** On a 1,925-picture sample of one family
+library, by counts only, with no picture viewed. Two people were named reliably
+in an existing tool, which had mixed up two others who look alike. Those two
+were 0.30 alike on average, against 0.48 for one person's own faces.
+
+| `FACE_GROUP_CUT` | The two look-alikes | Largest group holds, of the two named people |
+|---|---|---|
+| 0.25 | merged into one group | 100%, 100% |
+| 0.30 | apart | 100%, 100% |
+| **0.36** | **apart** | **100%, 98%** |
+| 0.45 | apart | 97%, 92% |
+
+Guessing one half of the sample from the other put all 262 faces of the two
+named people under the right one at `FACE_GUESS_CUT` 0.40, and none of 245 faces of
+the other two under either. Those labels came from faces the other tool had
+already managed to group, so they are the easier ones; expect worse on
+children growing up, profiles and tiny faces. It took about 0.35 s a picture on
+two CPU cores. Faces under 3% of the picture's width or height are skipped
+(`FACE_MIN_SIZE`).
+
 ## Limits
 
 - The labels are an opinion, the vision model's or the classifier's. The
@@ -431,6 +508,7 @@ scripts/smoke.sh     # builds the image (with the real model), runs the tests in
 ## Licence
 
 [AGPL-3.0](LICENSE), the same licence as Nextcloud. The SigLIP model it
-downloads is Google's, under Apache-2.0. Use it, change it and share
+downloads is Google's, under Apache-2.0; People's face models are YuNet (MIT) and
+AuraFace (Apache-2.0). Use it, change it and share
 it freely; if you offer a changed version to others over a network, publish
 your changes under the same licence.

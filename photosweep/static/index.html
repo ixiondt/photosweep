@@ -7,6 +7,7 @@
 <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/static/app.css">
 <script src="/static/app.js" defer></script>
+<script src="/static/people.js" defer></script>
 </head>
 <body>
 <a class="skip" href="#main">Skip to the photos</a>
@@ -74,6 +75,7 @@
     </div>
   </div>
   <ul class="grid" id="grid"></ul>
+  <div class="people" id="people" hidden></div>
   <div id="sentinel" aria-hidden="true"></div>
   <div class="empty" id="empty" hidden>
     <p class="empty-title" id="empty-title">Nothing here yet</p>
@@ -123,6 +125,63 @@
   <div class="panel-buttons">
     <button class="btn btn-secondary" id="confirm-cancel" type="button">Cancel</button>
     <button class="btn btn-danger" id="confirm-ok" type="button">Move to Deleted files</button>
+  </div>
+</dialog>
+
+<dialog id="person-rename" class="panel" aria-labelledby="person-rename-title">
+  <h2 id="person-rename-title">Rename</h2>
+  <form id="person-rename-form">
+    <label class="field-label" for="person-rename-input">Name</label>
+    <input class="field field-text" id="person-rename-input" type="text" maxlength="60" autocomplete="off">
+    <p class="field-msg" id="person-rename-msg" role="alert"></p>
+    <div class="panel-buttons">
+      <button class="btn btn-secondary" id="person-rename-cancel" type="button">Cancel</button>
+      <button class="btn btn-primary" id="person-rename-ok" type="submit">Save name</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="person-remove" class="panel" aria-labelledby="person-remove-title">
+  <h2 id="person-remove-title">Remove <span id="person-remove-name"></span>?</h2>
+  <p>Every face with this name goes back to the unnamed and is grouped again. No photo is changed.</p>
+  <div class="panel-buttons">
+    <button class="btn btn-secondary" id="person-remove-cancel" type="button">Cancel</button>
+    <button class="btn btn-danger" id="person-remove-ok" type="button">Remove person</button>
+  </div>
+</dialog>
+
+<dialog id="person-merge" class="panel" aria-labelledby="person-merge-title">
+  <h2 id="person-merge-title">Merge <span id="person-merge-name"></span> into someone else</h2>
+  <label class="field-label" for="person-merge-into">The same person as</label>
+  <select class="field field-text" id="person-merge-into"></select>
+  <p id="person-merge-msg" role="status"></p>
+  <div class="panel-buttons">
+    <button class="btn btn-secondary" id="person-merge-cancel" type="button">Cancel</button>
+    <button class="btn btn-primary" id="person-merge-ok" type="button">Merge</button>
+  </div>
+</dialog>
+
+<dialog id="people-delete" class="panel" aria-labelledby="people-delete-title">
+  <h2 id="people-delete-title">Delete photos?</h2>
+  <ul id="people-delete-list"></ul>
+  <p>They go to Deleted files in Nextcloud. You can restore them there until it is emptied.</p>
+  <div class="panel-buttons">
+    <button class="btn btn-secondary" id="people-delete-cancel" type="button">Cancel</button>
+    <button class="btn btn-danger" id="people-delete-ok" type="button">Move to Deleted files</button>
+  </div>
+</dialog>
+
+<dialog id="face-view" class="face-view" aria-label="The whole photo">
+  <div class="face-view-pic" id="face-view-pic"><img id="face-view-img" alt="The whole photo" draggable="false"><div id="face-view-boxes"></div></div>
+  <p class="people-status" id="face-view-note" role="status"></p>
+  <form class="name-form" id="face-view-form" hidden>
+    <input class="name-input" id="face-view-name" type="text" maxlength="60" placeholder="Name" autocomplete="off" list="people-names" aria-label="Who this face is">
+    <button class="btn btn-primary" id="face-view-save" type="submit">Save name</button>
+  </form>
+  <div class="face-view-buttons">
+    <button class="btn btn-secondary" id="face-view-not" type="button" hidden>Not them</button>
+    <button class="btn btn-secondary" id="face-view-draw" type="button" hidden>Add a missed face</button>
+    <button class="btn btn-secondary" id="face-view-close" type="button">Close</button>
   </div>
 </dialog>
 

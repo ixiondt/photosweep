@@ -10,6 +10,7 @@ const TABS = [
   { key: "photo", label: "Photos", note: "What the model thinks is a real photo, least certain first: those are the ones it may have got wrong. Blurry ones are under Blurry and clutter under Clutter instead." },
   { key: "blurry", label: "Blurry", note: "Shaken, out-of-focus or smeared photos. The model is asked about each photo separately; its surest calls come first. Photos it has not looked at yet are judged by a pixel score until it does, and that score mistakes smooth skin, sky and plain walls for blur. Dark and Bright pick out the under- and over-exposed ones. Look before deleting." },
   { key: "dupes", label: "Duplicates", note: "The same picture in more than one file: a WhatsApp copy next to its original, a HEIC next to its JPEG, an IMG_0205_1 re-import. Found by what the picture shows, not by name or bytes. Each group puts its best copy first (most pixels, then a camera in the EXIF, then the larger file), and Select all extras picks every other copy in every Same group, loaded or not. Similar is burst shots and near-repeats: different photos, so there is no bulk select there; pick the ones to go by hand. The one exception is Mirrored only, where Select all mirrored copies picks just the flipped copies." },
+  { key: "people", label: "People", note: "Faces found in your photos, on this server only, grouped by likeness. Name a group and every face in it gets that name; then check the ones that look like them. Nothing is named or deleted without you." },
   { key: "kept", label: "Kept", note: "Images you marked to keep. They never come back into the other tabs." },
   { key: "error", label: "Errors", note: "Files the scan could not read or label after three tries. Recheck tries again; an empty (0-byte) or garbage file will only fail again, so Delete those." },
 ];
@@ -18,7 +19,8 @@ const TABS = [
 const LABEL_TABS = ["screenshot", "meme", "document", "junk", "clutter", "photo", "blurry"];
 function visibleTabs() {
   const off = state.summary && state.summary.labelling === false;
-  return off ? TABS.filter((t) => !LABEL_TABS.includes(t.key)) : TABS;
+  const faces = state.summary && state.summary.faces;
+  return TABS.filter((t) => (!off || !LABEL_TABS.includes(t.key)) && (faces || t.key !== "people"));
 }
 // Recheck asks the model again: Errors are relabelled, photos get the clutter
 // and blur questions again from the original at a larger size.
@@ -220,11 +222,14 @@ function switchTab(key) {
   for (const el of document.querySelectorAll(".tab")) el.setAttribute("aria-selected", String(el.dataset.tab === key));
   const t = TABS.find((x) => x.key === key);
   $("tab-title").textContent = t.label;
-  $("tab-note").textContent = t.note + " Click to select, Shift-click for a range.";
+  const people = key === "people";
+  $("tab-note").textContent = people ? t.note : t.note + " Click to select, Shift-click for a range.";
   $("conf-seg").hidden = !usesConfidence(key);
-  $("source-seg").hidden = key === "error" || key === "dupes";
+  $("source-seg").hidden = key === "error" || key === "dupes" || people;
   $("exposure-seg").hidden = key !== "blurry";
-  $("year-pick").hidden = key === "error" || key === "dupes";
+  $("year-pick").hidden = key === "error" || key === "dupes" || people;
+  $("size-seg").hidden = people;
+  $("grid").hidden = people;
   $("tier-seg").hidden = key !== "dupes";
   syncDupControls();
   $("grid").classList.toggle("grid-groups", key === "dupes");
@@ -233,10 +238,11 @@ function switchTab(key) {
   // Keep acts on labelled files only; Delete also clears unreadable ones from Errors
   $("keep-btn").hidden = key === "error";
   resetGrid();
+  if (people) People.open(); else People.close();
 }
 
 // Confidence is the model's; Kept, Errors and Blurry are not ranked by it.
-function usesConfidence(key) { return !["kept", "error", "blurry", "clutter", "dupes"].includes(key); }
+function usesConfidence(key) { return !["kept", "error", "blurry", "clutter", "dupes", "people"].includes(key); }
 
 // Duplicates: Same offers Select all extras (every group, loaded or not);
 // Similar offers no bulk select at all, because its groups are different
@@ -244,7 +250,7 @@ function usesConfidence(key) { return !["kept", "error", "blurry", "clutter", "d
 function syncDupControls() {
   const dupes = state.tab === "dupes";
   const n = state.summary && state.summary.dupExtras ? state.summary.dupExtras.same : null;
-  $("select-shown").hidden = dupes;
+  $("select-shown").hidden = dupes || state.tab === "people";
   const mirrorMode = dupes && state.tier === "similar" && state.mirrored;
   const m = state.summary && state.summary.dupExtras ? state.summary.dupExtras.mirrored : null;
   $("select-all-extras").hidden = !(dupes && (state.tier === "same" || mirrorMode));
@@ -341,6 +347,7 @@ function resetGrid() {
 
 // --------------------------------------------------------------- grid ---
 async function loadMore() {
+  if (state.tab === "people") { $("empty").hidden = true; return; }  // people.js draws that tab
   if (state.loading || state.done) return;
   state.loading = true;
   const gen = state.gen;

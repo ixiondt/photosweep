@@ -28,6 +28,14 @@ services:
     healthcheck:
       disable: true
 
+  # People (README): docker compose --profile faces up -d, with FACES=yes in .env
+  faces:
+    <<: *photosweep
+    profiles: ["faces"]
+    command: ["python", "-m", "photosweep.faces"]
+    healthcheck:
+      disable: true
+
   ollama:
     profiles: ["ollama"]
     image: ollama/ollama:latest
