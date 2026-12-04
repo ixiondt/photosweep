@@ -99,6 +99,16 @@ NC_USER = _env("NC_USER", "")                       # the Nextcloud user whose f
 NC_PREFIX = _env("NC_PREFIX", "Photos")             # the folder PICS_ROOT mirrors, under that user's files
 NC_SECRET_FILE = os.path.join(DATA_DIR, "nextcloud.secret")
 
+# Teach Nextcloud Recognize the people named here, by poking a forced command on
+# a trusted host over SSH (never a shell: it runs only dry|apply|cleanup|status).
+# Off unless RECOGNIZE_SYNC=yes AND the key is present. This guest holds no
+# database reach of its own; the host does the matching and the write. See the
+# lab repo's deploy/ct168-recognize-sync for the host side.
+RECOGNIZE_SYNC = _is_yes(_env("RECOGNIZE_SYNC", ""))
+RECOGNIZE_HOST = _env("RECOGNIZE_HOST", "")                 # e.g. user@host.lan
+RECOGNIZE_KEY = _env("RECOGNIZE_KEY", os.path.join(DATA_DIR, "recognize-sync.key"))
+RECOGNIZE_KNOWN_HOSTS = os.path.join(DATA_DIR, "known_hosts")
+
 # Who may use the page.
 #   password: one password, set with `python -m photosweep.passwd`; a signed cookie after.
 #   header:   a reverse proxy that has already signed the user in passes their

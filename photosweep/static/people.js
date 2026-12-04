@@ -15,6 +15,8 @@ const People = (() => {
   let list = null;
   let review = null;  // the open photo review: what to delete, nothing chosen for you
   let gen = 0;
+  let rsync = null;        // the "sync names to Nextcloud" state, or null when off
+  let syncPolling = false;
 
   const el = (tag, cls, text) => {
     const n = document.createElement(tag);
@@ -62,8 +64,94 @@ const People = (() => {
       if (mine !== gen) return;
       Object.assign(home, { data, groups: page.groups, total: page.total });
       renderHome();
+      loadSync();
     } catch (err) {
       if (mine === gen) toast(`Could not load People: ${err.message}`);
+    }
+  }
+
+  // ---- sync names to Nextcloud Recognize (off unless the host says enabled) ---
+  async function loadSync() {
+    try {
+      rsync = await api("/api/people/recognize-sync");
+      renderSync();
+      if (rsync.running && !syncPolling) pollSync();
+    } catch { /* non-critical: the button just stays hidden */ }
+  }
+
+  function syncSummary(d) {
+    if (!d || d.matched == null) return "";
+    const named = (d.new_clusters ?? d.clusters_created ?? 0) + (d.reuse_clusters ?? 0);
+    return `${plural(d.matched, "named face matches", "named faces match")} a face Nextcloud found; `
+      + `${plural(named, "person", "people")} will appear in Nextcloud Photos. `
+      + `${fmt(d.unmatched)} named here weren't detected by Nextcloud and can't be sent.`;
+  }
+
+  function renderSync() {
+    const prev = document.getElementById("rsync");
+    if (prev) prev.remove();
+    if (!rsync || !rsync.enabled) return;
+    const root = $("people");
+    if (!root) return;
+    const sec = el("section", "people-section");
+    sec.id = "rsync";
+    sec.append(el("h3", null, "Nextcloud Photos"));
+    const p = el("p", "people-status");
+    if (rsync.running) {
+      p.textContent = "Syncing names to Nextcloud… this can take a minute.";
+      sec.append(p);
+      root.prepend(sec);
+      return;
+    }
+    const last = (rsync.result && rsync.result.status === "ok" && rsync.result) || rsync.host;
+    if (last && last.status === "ok" && last.named_total != null) {
+      p.textContent = `${plural(last.named_total, "person is", "people are")} named in Nextcloud Photos`
+        + (last.cleaned ? `, ${plural(last.cleaned, "stale face", "stale faces")} cleaned.` : ".");
+    } else {
+      p.textContent = "Send the names you've set here to Nextcloud Photos → People.";
+    }
+    const go = button("btn-secondary", "Preview sync", () => act(go, async () => {
+      const d = await api("/api/people/recognize-sync", { action: "preview" });
+      showPreview(sec, d);
+    }));
+    sec.append(p, go);
+    root.prepend(sec);
+  }
+
+  function showPreview(sec, d) {
+    const old = sec.querySelector(".rsync-preview");
+    if (old) old.remove();
+    const box = el("div", "rsync-preview");
+    box.append(el("p", "people-status", syncSummary(d)));
+    const run = button("btn-primary", "Sync now", () => act(run, async () => {
+      await api("/api/people/recognize-sync", { action: "sync" });
+      rsync = { enabled: true, running: true };
+      renderSync();
+      pollSync();
+    }));
+    box.append(run);
+    sec.append(box);
+  }
+
+  async function pollSync() {
+    if (syncPolling) return;
+    syncPolling = true;
+    try {
+      while (true) {
+        await new Promise((r) => setTimeout(r, 3000));
+        const r = await api("/api/people/recognize-sync");
+        rsync = r;
+        if (!r.running) {
+          renderSync();
+          await loadHome();
+          toast(r.error ? `Sync failed: ${r.error}` : "Names synced to Nextcloud Photos.");
+          return;
+        }
+      }
+    } catch {
+      /* a transient read: stop polling, the section shows last known state */
+    } finally {
+      syncPolling = false;
     }
   }
 
