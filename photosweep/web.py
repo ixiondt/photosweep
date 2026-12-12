@@ -10,7 +10,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import config, people, reads, recognize, signin, writes  # noqa: F401  (config: tests read web.config)
+from . import config, people, reads, recognize, signin, video_routes, writes  # noqa: F401  (config: tests read web.config)
 from .gate import api_error, signed_in
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -46,7 +46,7 @@ async def _headers(request, call_next):
         "X-Content-Type-Options": "nosniff",
         "Referrer-Policy": "same-origin",
         "Content-Security-Policy": (
-            "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; "
+            "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; media-src 'self'; "
             "connect-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'"),
         "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
         "X-Trace-Id": request.state.trace,
@@ -87,3 +87,4 @@ app.include_router(reads.router)
 app.include_router(writes.router)
 app.include_router(people.router)
 app.include_router(recognize.router)
+app.include_router(video_routes.router)

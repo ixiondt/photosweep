@@ -124,6 +124,18 @@ SESSION_HOURS = float(_env("SESSION_HOURS", "12"))
 PASSWORD_MIN = 15
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".heic", ".heif", ".bmp"}
+# Videos (videos.py): every one is measured, and the Videos tab lists those of
+# VIDEO_MAX_S seconds or less, to watch and then keep or delete. Needs ffprobe
+# and ffmpeg; without them the tab says so and nothing else changes.
+VIDEO_EXTS = {".mp4", ".mov", ".m4v", ".3gp", ".webm", ".avi", ".mkv"}
+VIDEOS = _env("VIDEOS", "1").strip() != "0"
+VIDEO_MAX_S = float(_env("VIDEO_MAX_S", "5"))
+FFPROBE = _env("FFPROBE", "ffprobe")
+FFMPEG = _env("FFMPEG", "ffmpeg")
+POSTER_DIR = os.path.join(DATA_DIR, "posters")      # one still from each short video
+CLIP_DIR = os.path.join(DATA_DIR, "clips")          # browser-playable copies, made when first played
+CLIP_CACHE_MB = int(_env("CLIP_CACHE_MB", "1024"))  # oldest-played go first past this
+CLIP_PX = int(_env("CLIP_PX", "720"))               # the long side of a re-encoded clip
 BLUR_MAX = float(_env("BLUR_MAX", "18"))  # photos scoring under this are listed as Blurry until asked
 # Duplicates (dupes.py), in bits of the 256-bit imaging.dhash(). Measured on a
 # 32,000-photo library: copies cluster at 0-12 bits, burst shots at ~15-40; at

@@ -8,6 +8,7 @@
 <link rel="stylesheet" href="/static/app.css">
 <script src="/static/app.js" defer></script>
 <script src="/static/people.js" defer></script>
+<script src="/static/videos.js" defer></script>
 </head>
 <body>
 <a class="skip" href="#main">Skip to the photos</a>
@@ -76,6 +77,7 @@
   </div>
   <ul class="grid" id="grid"></ul>
   <div class="people" id="people" hidden></div>
+  <div class="videos" id="videos" hidden></div>
   <div id="sentinel" aria-hidden="true"></div>
   <div class="empty" id="empty" hidden>
     <p class="empty-title" id="empty-title">Nothing here yet</p>
@@ -91,6 +93,17 @@
       <button class="btn btn-secondary" id="recheck-btn" type="button" hidden>Recheck</button>
       <button class="btn btn-secondary" id="keep-btn" type="button">Keep</button>
       <button class="btn btn-danger-outline" id="delete-btn" type="button">Delete…</button>
+    </div>
+  </div>
+</div>
+
+<div class="actionbar" id="vbar" hidden>
+  <div class="actionbar-inner">
+    <p class="sel-line"><strong id="vbar-count">0</strong> selected
+      <button class="btn btn-text" id="vbar-clear" type="button">Clear</button></p>
+    <div class="actionbar-buttons">
+      <button class="btn btn-secondary" id="vbar-keep" type="button">Keep</button>
+      <button class="btn btn-danger-outline" id="vbar-delete" type="button">Delete…</button>
     </div>
   </div>
 </div>
@@ -114,6 +127,36 @@
     </div>
     <p class="viewer-keys">Arrow keys move, X selects, Esc closes.</p>
     <button class="btn btn-text viewer-close" id="viewer-close" type="button">Close</button>
+  </div>
+</dialog>
+
+<dialog id="vplayer" class="viewer" aria-labelledby="vp-name">
+  <div class="viewer-frame">
+    <video id="vp-video" controls loop playsinline preload="auto"></video>
+  </div>
+  <div class="viewer-side">
+    <p class="viewer-cat" id="vp-cat"></p>
+    <h2 class="viewer-name" id="vp-name"></h2>
+    <p class="viewer-reason" id="vp-note" role="status"></p>
+    <dl class="viewer-meta" id="vp-meta"></dl>
+    <div class="viewer-buttons">
+      <button class="btn btn-secondary" id="vp-prev" type="button" aria-label="Previous video">←</button>
+      <button class="btn btn-primary" id="vp-keep" type="button">Keep</button>
+      <button class="btn btn-secondary" id="vp-next" type="button" aria-label="Next video">→</button>
+    </div>
+    <button class="btn btn-danger-outline" id="vp-select" type="button" aria-pressed="false">Select to delete</button>
+    <p class="viewer-keys">Arrow keys move, K keeps, X selects to delete, Space pauses, Esc closes. Selected clips are deleted together from the bar below.</p>
+    <button class="btn btn-text viewer-close" id="vp-close" type="button">Close</button>
+  </div>
+</dialog>
+
+<dialog id="vconfirm" class="panel" aria-labelledby="vconfirm-title">
+  <h2 id="vconfirm-title">Delete <span id="vconfirm-count">0</span> videos?</h2>
+  <p>They go to Nextcloud’s <strong>Deleted files</strong>, not straight off the disk. You can restore them from there for up to 60 days.</p>
+  <p class="confirm-warn" id="vconfirm-live" hidden></p>
+  <div class="panel-buttons">
+    <button class="btn btn-secondary" id="vconfirm-cancel" type="button">Cancel</button>
+    <button class="btn btn-danger" id="vconfirm-ok" type="button">Move to Deleted files</button>
   </div>
 </dialog>
 

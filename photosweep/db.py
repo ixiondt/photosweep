@@ -96,6 +96,35 @@ CREATE TABLE IF NOT EXISTS face_no (
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS face_no_person ON face_no (person_id);
 
+-- Videos (videos.py): a table of their own, so no photo stage (fingerprint,
+-- label, duplicates, faces) ever picks one up. Ids are never reused: posters
+-- and played clips are cached by id.
+CREATE TABLE IF NOT EXISTS videos (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    rel         TEXT NOT NULL UNIQUE,
+    size        INTEGER NOT NULL,
+    mtime       TEXT NOT NULL,
+    -- pending (not measured) | done | error | gone | deleting | deleted
+    status      TEXT NOT NULL DEFAULT 'pending',
+    duration    REAL,                -- seconds
+    width       INTEGER,             -- as shown, rotation applied
+    height      INTEGER,
+    vcodec      TEXT,
+    pix_fmt     TEXT,
+    audio       INTEGER,             -- 1 = has a sound track
+    year        INTEGER,             -- 0 = no date found
+    live_of     TEXT,                -- the still beside it, when it is a Live Photo's motion
+    poster      INTEGER NOT NULL DEFAULT 0,  -- 1 = its still is on disk
+    kept        INTEGER NOT NULL DEFAULT 0,
+    kept_at     TEXT,
+    attempts    INTEGER NOT NULL DEFAULT 0,
+    error       TEXT,
+    probed_at   TEXT,
+    deleted_at  TEXT
+);
+CREATE INDEX IF NOT EXISTS videos_review ON videos (status, kept, duration);
+CREATE INDEX IF NOT EXISTS videos_pending ON videos (id) WHERE status='pending';
+
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL

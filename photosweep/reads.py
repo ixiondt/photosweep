@@ -7,7 +7,7 @@ import time
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse, Response
 
-from . import classifier, config, db, dupes, imaging, people, remote
+from . import classifier, config, db, dupes, imaging, people, remote, videos
 from . import exposure as _exposure
 from . import years as _years
 from .gate import conn, operator
@@ -87,6 +87,8 @@ def summary(request: Request):
     if config.FACES:
         counts["people"] = people.group_count(c)  # the groups still waiting for a name
     counts["dupes"] = dup["extras"]  # the files beyond each group's best copy
+    vids = videos.summary(c)
+    counts["videos"] = vids.get("count", 0)
     status = {r["status"]: r["n"] for r in c.execute("SELECT status, count(*) n FROM files GROUP BY status")}
     total = sum(status.get(s, 0) for s in ("pending", "done", "error"))
     labelled = status.get("done", 0) + status.get("error", 0)
@@ -125,6 +127,7 @@ def summary(request: Request):
         "visionModel": config.LABELLING,
         "classifier": classifier.sorting(),
         "faces": config.FACES,
+        "videos": vids,
         # with no model nothing is sent anywhere, whatever the address says
         "modelRemote": remote.status() if config.LABELLING else {"remote": False, "host": "", "allowed": True},
         "blurMax": config.BLUR_MAX,

@@ -139,16 +139,22 @@ async def delete_extras(request: Request):
     return {**res, "skipped": len(skipped), "skippedIds": skipped}
 
 
-def _delete_batch(who, ids, password):
+# The tables a delete can claim rows in, and the audit action for each. Fixed
+# here, never taken from a request: the name goes into the SQL.
+DELETE_TABLES = {"files": "delete", "videos": "video-delete"}
+
+
+def _delete_batch(who, ids, password, table="files"):
+    action = DELETE_TABLES[table]
     c = conn()
     marks = ",".join("?" * len(ids))
     with db.immediate(c):
         before = {r["id"]: r["status"] for r in c.execute(
-            f"SELECT id, status FROM files WHERE id IN ({marks})", ids)}
+            f"SELECT id, status FROM {table} WHERE id IN ({marks})", ids)}
         claimed = c.execute(
             # Errors rows too: an empty (0-byte) or garbage file can only be cleared this way.
             # Pending too: a duplicate is found before it is labelled, or with no model at all.
-            f"UPDATE files SET status='deleting' WHERE status IN ('pending','done','error') AND id IN ({marks}) "
+            f"UPDATE {table} SET status='deleting' WHERE status IN ('pending','done','error') AND id IN ({marks}) "
             "RETURNING id, rel",
             ids).fetchall()
     results = {"deleted": 0, "gone": 0, "failed": 0}
@@ -162,9 +168,9 @@ def _delete_batch(who, ids, password):
                     outcome = f"error:{type(exc).__name__}"
                 if outcome in ("deleted", "gone"):
                     with db.immediate(c):
-                        c.execute("UPDATE files SET status='deleted', deleted_at=? WHERE id=? AND status='deleting'",
+                        c.execute(f"UPDATE {table} SET status='deleted', deleted_at=? WHERE id=? AND status='deleting'",
                                   (db.now(), r["id"]))
-                        db.audit(c, who, "delete", {"id": r["id"], "rel": r["rel"], "outcome": outcome})
+                        db.audit(c, who, action, {"id": r["id"], "rel": r["rel"], "outcome": outcome})
                     results[outcome] += 1
                 else:
                     failed.append({"id": r["id"], "outcome": outcome})
@@ -174,7 +180,7 @@ def _delete_batch(who, ids, password):
     finally:
         with db.immediate(c):
             # back to exactly where it came from: labelled, Errors, or still pending
-            c.executemany("UPDATE files SET status=? WHERE id=? AND status='deleting'",
+            c.executemany(f"UPDATE {table} SET status=? WHERE id=? AND status='deleting'",
                           [(before[r["id"]], r["id"]) for r in claimed])
     if failed:
         log.warning("delete failures n=%d first=%s", len(failed), failed[0])

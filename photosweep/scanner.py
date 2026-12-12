@@ -29,7 +29,7 @@ import httpx
 import numpy as np
 from PIL import Image
 
-from . import classifier, classify, config, db, dupes, exposure, imaging, neardupes, remote, retrain, years
+from . import classifier, classify, config, db, dupes, exposure, imaging, neardupes, remote, retrain, videos, years
 
 log = logging.getLogger("photosweep.scanner")
 _stop = False
@@ -643,6 +643,18 @@ def _token():
     return token is not None, token
 
 
+def _walk_videos(conn):
+    """The videos' walk (videos.py). A failure here is logged and the photo
+    scan goes on: videos are a tab of their own, not a stage photos wait on."""
+    if not videos.enabled():
+        return
+    try:
+        seen, added, gone = videos.walk(conn)
+        log.info("video walk seen=%d added=%d gone=%d", seen, added, gone)
+    except Exception as exc:
+        log.error("video walk failed err=%s", f"{type(exc).__name__}: {exc}")
+
+
 def run(limit=None, sample=False, match=None):
     signal.signal(signal.SIGTERM, _on_term)
     signal.signal(signal.SIGINT, _on_term)
@@ -650,6 +662,8 @@ def run(limit=None, sample=False, match=None):
     conn = db.connect(config.DB_PATH)
     seen, added, gone = walk(conn)
     log.info("walk seen=%d added=%d gone=%d", seen, added, gone)
+    if limit is None:
+        _walk_videos(conn)
     last_walk = time.monotonic()
     scored = backfill_sharpness(conn)
     if scored:
@@ -697,6 +711,7 @@ def run(limit=None, sample=False, match=None):
             if limit is None and time.monotonic() - last_walk > config.REWALK_S:
                 seen, added, gone = walk(conn)
                 log.info("rewalk seen=%d added=%d gone=%d", seen, added, gone)
+                _walk_videos(conn)
                 last_walk = time.monotonic()
             if limit is None:
                 n = fingerprint_batch(conn, printers)
@@ -710,6 +725,9 @@ def run(limit=None, sample=False, match=None):
                     log.info("fingerprinting caught up")
                     _dupes(conn)
                     printed = 0
+                # videos: measured, and a still taken from each short one
+                if videos.step(conn):
+                    continue
                 # rows from before the classifier: one pass, then never again
                 n = embed_backfill_batch(conn, printers)
                 if n:

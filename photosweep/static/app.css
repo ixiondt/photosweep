@@ -292,6 +292,23 @@ dialog::backdrop { background: rgb(0 0 0 / 0.72); }
 /* Faces are square crops everywhere; a group row shows six, most typical to least. */
 .people { max-width: var(--page-max); margin-inline: auto; padding-inline: var(--gutter); display: flex; flex-direction: column; gap: var(--space-lg); align-items: flex-start; }
 .people[hidden], .grid[hidden] { display: none; }
+/* Videos tab (videos.js): its own controls over the shared grid and tiles */
+.videos { max-width: var(--page-max); margin-inline: auto; padding-inline: var(--gutter); display: flex; flex-direction: column; gap: var(--space-md); }
+.videos[hidden] { display: none; }
+.videos > .grid { max-width: none; margin: 0; padding: 0; }
+.videos-controls { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-sm); }
+.videos .people-status[hidden] { display: none; }
+button.check { padding: 0; cursor: pointer; color: inherit; }
+button.check::before { content: ""; position: absolute; inset: -8px; }
+.vid-play {
+  position: absolute; inset: 0; margin: auto; z-index: 3; width: 44px; height: 44px; border-radius: 50%;
+  background: rgb(0 0 0 / 0.45); color: var(--on-media); display: grid; place-items: center; pointer-events: none;
+  transition: background-color 150ms var(--ease);
+}
+.vid-play svg { width: 20px; height: 20px; margin-left: 2px; }
+.tile-hit:is(:hover, :focus-visible) .vid-play { background: rgb(0 0 0 / 0.65); }
+.viewer-frame video { max-width: 100%; max-height: inherit; display: block; background: #000; }
+#vp-select[aria-pressed="true"] { background: var(--danger); border-color: var(--danger); color: var(--on-danger); }
 .people > * { max-width: 100%; }
 .people h3 { margin: 0; font-size: var(--fs-md); font-weight: 700; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .people-status { color: var(--muted); font-size: var(--fs-sm); max-width: 70ch; font-variant-numeric: tabular-nums; }

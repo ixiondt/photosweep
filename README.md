@@ -54,6 +54,10 @@ in writing.
 - **Names the people in them, if you ask it to.** Off by default. Faces are
   found and grouped on the CPU, you name a group once, and you confirm the
   rest: [People](#people).
+- **Shows the short videos.** Every video is measured, and the Videos tab
+  lists those of five seconds or less, shortest first: accidental taps, pocket
+  recordings and the moving half of iPhone Live Photos. Click one to play it,
+  then keep it or select it to delete: [Videos](#videos).
 - **Narrows a big tab.** Every tab but Duplicates filters by year, from a
   folder named for the year (`2024/`), else a date in the file name, else the
   EXIF capture date; and by source (camera, no camera, messaging apps). Blurry
@@ -481,6 +485,34 @@ already managed to group, so they are the easier ones; expect worse on
 children growing up, profiles and tiny faces. It took about 0.35 s a picture on
 two CPU cores. Faces under 3% of the picture's width or height are skipped
 (`FACE_MIN_SIZE`).
+
+## Videos
+
+Videos are kept apart from the pictures: they have their own table, and no
+photo stage (labels, duplicates, faces, retraining) ever sees one. The scanner
+measures each video with `ffprobe` and takes one still from the middle of every
+short one with `ffmpeg`; both come with the Docker image. Without them the tab
+says so and nothing else changes.
+
+- **What is listed:** videos of `VIDEO_MAX_S` seconds or less (default 5),
+  shortest first, with a length filter under that, a year filter, and *Live
+  Photo clips* against *Other clips*.
+- **Live Photo clips** are found by name: `IMG_0001.MOV` beside `IMG_0001.HEIC`
+  in the same folder. Deleting one leaves the photo, which Nextcloud then shows
+  as a plain picture; the confirmation says how many of those are in the batch.
+- **Playing:** the original is never sent as it is. The first time a clip is
+  played the server makes an MP4 any browser can play: a plain H.264 stream is
+  copied across untouched, anything else (an iPhone's HEVC, an old phone's
+  3GP) is re-encoded at most `CLIP_PX` (720) on its long side, which takes a few
+  seconds for a short clip. Copies are cached, up to `CLIP_CACHE_MB` (1024),
+  least recently played going first. The player asks for the next clip while
+  you watch the current one, so it is usually ready.
+- **Keep and Delete** work as they do for photos: Keep takes it out of review
+  for good (the *Kept* choice brings it back), and Delete sends it to
+  Nextcloud's Deleted files. There is no bulk select beyond ticking clips; in
+  the player, `K` keeps, `X` selects to delete, the arrows move.
+
+`VIDEOS=0` turns the tab off.
 
 ## Limits
 
