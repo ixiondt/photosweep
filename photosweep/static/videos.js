@@ -10,7 +10,7 @@ const Videos = (() => {
   const PAGE = 120;
   const PLAY_SVG = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M6 4.5v11l9-5.5z" fill="currentColor"/></svg>';
   const v = {
-    items: [], total: 0, done: false, loading: false, gen: 0,
+    items: [], total: 0, done: false, loading: false, pending: null, gen: 0,
     cut: null, kind: "all", kept: 0, year: "all",
     selected: new Set(), anchor: null, index: -1, built: false, observer: null,
   };
@@ -41,7 +41,15 @@ const Videos = (() => {
     sel.id = "vid-year";
     sel.addEventListener("change", () => { v.year = sel.value; reset(); });
     pick.append(sr, sel);
-    bar.append(pick);
+    // Select all takes every clip these choices show, loaded or not. Unlike
+    // Similar on Duplicates (no bulk select there), a short clip is its own
+    // thing to judge, and the owner asked for it: "all the ones under 2 s".
+    const all = el("button", "btn btn-text", "Select all");
+    all.type = "button";
+    all.id = "vid-all";
+    all.hidden = true;
+    all.addEventListener("click", selectAll);
+    bar.append(pick, all);
     const status = el("p", "people-status");
     status.id = "vid-status";
     status.setAttribute("role", "status");
@@ -124,13 +132,20 @@ const Videos = (() => {
     $("vid-empty").hidden = true;
     pressSegs();
     syncBar();
+    renderAll();
     load();
   }
 
-  async function load() {
-    if (root().hidden || v.loading || v.done) return;
+  // Returns the page fetch in flight, so Select all can wait for it.
+  function load() {
+    if (root().hidden || v.done) return Promise.resolve();
+    if (v.loading) return v.pending || Promise.resolve();
     v.loading = true;
-    const gen = v.gen;
+    v.pending = fetchPage(v.gen);
+    return v.pending;
+  }
+
+  async function fetchPage(gen) {
     try {
       const q = new URLSearchParams({ offset: v.items.length, limit: PAGE, kind: v.kind, kept: v.kept, year: v.year, max_s: v.cut });
       const data = await api(`/api/videos?${q}`);
@@ -142,6 +157,7 @@ const Videos = (() => {
       $("vid-grid").append(...data.items.map((item, i) => tile(item, start + i)));
       renderCounts(data);
       renderEmpty();
+      renderAll();
     } catch (err) {
       if (gen === v.gen) toast(`Could not load videos: ${err.message}`);
     } finally {
@@ -161,6 +177,37 @@ const Videos = (() => {
     if (v.year !== "all" && !opts.some(([value]) => value === v.year)) opts.push([v.year, `${v.year} (0)`]);
     sel.replaceChildren(...opts.map(([value, text]) => { const o = el("option", null, text); o.value = value; return o; }));
     sel.value = v.year;
+  }
+
+  function renderAll() {
+    const b = $("vid-all");
+    b.hidden = v.total === 0;
+    b.textContent = `Select all ${fmt(v.total)}`;
+  }
+
+  // Loads the pages not yet shown, then selects every clip in the list.
+  async function selectAll() {
+    const b = $("vid-all");
+    const gen = v.gen;
+    b.disabled = true;
+    b.textContent = "Selecting…";
+    try {
+      while (!v.done && gen === v.gen) {
+        const before = v.items.length;
+        await load();
+        if (v.items.length === before && !v.done) throw new Error("Could not load the rest of the list.");
+      }
+      if (gen !== v.gen) return;
+      v.items.forEach((_, i) => setSel(i, true));
+      v.anchor = null;
+      syncBar();
+      toast(`Selected all ${fmt(v.selected.size)} ${v.kept ? "kept " : ""}clips up to ${fmt(v.cut)} s.`);
+    } catch (err) {
+      toast(err.message);
+    } finally {
+      b.disabled = false;
+      renderAll();
+    }
   }
 
   function renderStatus() {
@@ -272,13 +319,19 @@ const Videos = (() => {
   // ---------------------------------------------------------- keep, delete ---
   async function keep(ids, quiet) {
     if (!ids.length) return false;
+    const done = [];
     try {
-      await api("/api/videos/keep", { ids, keep: !v.kept });
-      removeIds(ids);
+      for (let i = 0; i < ids.length; i += DELETE_CHUNK) {
+        const chunk = ids.slice(i, i + DELETE_CHUNK);
+        await api("/api/videos/keep", { ids: chunk, keep: !v.kept });
+        done.push(...chunk);
+      }
+      removeIds(done);
       if (!quiet) toast(v.kept ? `${fmt(ids.length)} back to review.` : `Kept ${fmt(ids.length)}. They will not come back here.`);
       refreshSummary();
       return true;
     } catch (err) {
+      if (done.length) { removeIds(done); refreshSummary(); }
       toast(err.message);
       return false;
     }
@@ -301,13 +354,19 @@ const Videos = (() => {
     ok.disabled = true;
     ok.textContent = "Deleting…";
     const ids = Array.from(v.selected);
-    let done = [];
+    const done = [];
     let failed = 0;
     try {
-      const res = await api("/api/videos/delete", { ids });
-      const bad = new Set(res.failedIds);
-      failed = res.failed;
-      done = ids.filter((id) => !bad.has(id));
+      // The server takes DELETE_CHUNK at a time; each chunk is its own request,
+      // so what went before a failed one is already gone and is counted.
+      for (let i = 0; i < ids.length; i += DELETE_CHUNK) {
+        if (ids.length > DELETE_CHUNK) ok.textContent = `Deleting… ${fmt(i)} of ${fmt(ids.length)}`;
+        const chunk = ids.slice(i, i + DELETE_CHUNK);
+        const res = await api("/api/videos/delete", { ids: chunk });
+        const bad = new Set(res.failedIds);
+        failed += res.failed;
+        done.push(...chunk.filter((id) => !bad.has(id)));
+      }
     } catch (err) {
       toast(err.message);
       if (err.code === "NEXTCLOUD_NOT_CONFIGURED") openNextcloud();
