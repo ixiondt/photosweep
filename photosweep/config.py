@@ -136,6 +136,25 @@ POSTER_DIR = os.path.join(DATA_DIR, "posters")      # one still from each short 
 CLIP_DIR = os.path.join(DATA_DIR, "clips")          # browser-playable copies, made when first played
 CLIP_CACHE_MB = int(_env("CLIP_CACHE_MB", "1024"))  # oldest-played go first past this
 CLIP_PX = int(_env("CLIP_PX", "720"))               # the long side of a re-encoded clip
+# Compilations (compile.py): short videos with music made from the library,
+# uploaded to COMPILE_DIR in the user's Nextcloud. Off unless COMPILE=yes.
+COMPILE = _is_yes(_env("COMPILE", ""))
+COMPILE_DIR = _env("COMPILE_DIR", "Compilations")          # under the user's files
+COMPILE_MUSIC_DIR = _env("COMPILE_MUSIC_DIR", "Compilations/Music")  # the owner's own tracks
+COMPILE_STARTER = _env("COMPILE_STARTER", os.path.join(DATA_DIR, "music", "starter"))
+COMPILE_WORK = os.path.join(DATA_DIR, "compile")           # renders in progress, music cache
+COMPILE_KINDS = {k.strip() for k in _env("COMPILE_KINDS", "otd,event,month,year,person").split(",") if k.strip()}
+COMPILE_HEIGHT = int(_env("COMPILE_HEIGHT", "1080"))
+COMPILE_SLIDE_S = float(_env("COMPILE_SLIDE_S", "3.0"))    # about how long each picture stays
+COMPILE_ZOOM = float(_env("COMPILE_ZOOM", "0.10"))         # the slow zoom: 10% over a slide
+COMPILE_PRESET = _env("COMPILE_PRESET", "faster")          # x264 preset of the finished video
+COMPILE_CRF = int(_env("COMPILE_CRF", "21"))
+COMPILE_FONT = _env("COMPILE_FONT", "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf")
+COMPILE_PER_RUN = int(_env("COMPILE_PER_RUN", "6"))        # at most this many videos a run
+COMPILE_RUN_MINUTES = float(_env("COMPILE_RUN_MINUTES", "120"))  # no new render starts after this
+# The zone a video's UTC creation time is shown in (e.g. America/New_York);
+# empty uses the system's. Photos need none: cameras record local time.
+COMPILE_TZ = _env("COMPILE_TZ", "")
 BLUR_MAX = float(_env("BLUR_MAX", "18"))  # photos scoring under this are listed as Blurry until asked
 # Duplicates (dupes.py), in bits of the 256-bit imaging.dhash(). Measured on a
 # 32,000-photo library: copies cluster at 0-12 bits, burst shots at ~15-40; at
@@ -170,3 +189,21 @@ def read_secret(path):
 
 def nextcloud_configured():
     return bool(NC_BASE and NC_USER)
+
+
+def compile_dir_in_library():
+    """COMPILE_DIR relative to the library, when it sits inside NC_PREFIX
+    (so photo apps that show only the library show the videos too), else
+    None. The walks skip it: a compilation is never swept as a video."""
+    prefix = NC_PREFIX.strip("/") + "/"
+    d = COMPILE_DIR.strip("/")
+    return d[len(prefix):] or None if d.startswith(prefix) else None
+
+
+def walk_dirs(root, dirpath, dirnames):
+    """The subfolders of `dirpath` a library walk goes into, sorted: not
+    hidden ones, and not the compilations folder."""
+    skip = compile_dir_in_library()
+    here = os.path.relpath(dirpath, root).replace(os.sep, "/")
+    base = "" if here == "." else here + "/"
+    return sorted(d for d in dirnames if not d.startswith(".") and base + d != skip)

@@ -77,7 +77,7 @@ def _list(root):
     """{rel: (size, mtime, live_of)} for every video under root."""
     seen = {}
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
+        dirnames[:] = config.walk_dirs(root, dirpath, dirnames)
         stills, vids = {}, []
         for name in sorted(filenames):
             stem, ext = os.path.splitext(name)

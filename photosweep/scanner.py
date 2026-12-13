@@ -76,7 +76,7 @@ def walk(conn):
 
     before = conn.execute("SELECT count(*) FROM files").fetchone()[0]
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
+        dirnames[:] = config.walk_dirs(root, dirpath, dirnames)
         for name in sorted(filenames):
             if os.path.splitext(name)[1].lower() not in config.IMAGE_EXTS:
                 continue

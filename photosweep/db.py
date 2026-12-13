@@ -125,6 +125,23 @@ CREATE TABLE IF NOT EXISTS videos (
 CREATE INDEX IF NOT EXISTS videos_review ON videos (status, kept, duration);
 CREATE INDEX IF NOT EXISTS videos_pending ON videos (id) WHERE status='pending';
 
+-- Compilations (compile.py): one row per video made, keyed by what it is of
+-- (event:2024-03-04:2024-03-07, otd:12-13, month:2026-11, year:2025,
+-- person:<id>), so each is made once, or again only when its rule says so.
+CREATE TABLE IF NOT EXISTS compilations (
+    key         TEXT PRIMARY KEY,
+    kind        TEXT NOT NULL,
+    title       TEXT NOT NULL,
+    out_rel     TEXT,                -- under COMPILE_DIR in the user's files
+    picks       TEXT,                -- a hash of what went in, to notice a change
+    status      TEXT NOT NULL,       -- done | error
+    error       TEXT,
+    attempts    INTEGER NOT NULL DEFAULT 0,
+    made_at     TEXT,
+    seconds     REAL,
+    track       TEXT
+);
+
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -233,20 +250,33 @@ _ADDED = [
     # which face models looked at this picture (facenet.VERSION), or
     # 'unreadable'; NULL = not yet. Only the People service sets it.
     ("face_scan", "TEXT"),
+    # taken.py: when it was taken, as precise as the file says: 'YYYY-MM-DD
+    # HH:MM:SS', 'YYYY-MM-DD', 'YYYY-MM' (the folder only) or '' (nothing);
+    # NULL = not looked yet. Local time, as cameras record it.
+    ("taken", "TEXT"),
+]
+# The same for videos, added after their table's first deploy.
+_ADDED_VIDEOS = [
+    ("taken", "TEXT"),
 ]
 
 
-def _migrate(conn):
-    have = {r["name"] for r in conn.execute("PRAGMA table_info(files)")}
-    for name, decl in _ADDED:
+def _add_columns(conn, table, added):
+    have = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
+    for name, decl in added:
         if name in have:
             continue
         try:
-            conn.execute(f"ALTER TABLE files ADD COLUMN {name} {decl}")
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {decl}")
         except sqlite3.OperationalError as exc:
             # the scanner and the web app start together; the other one won
             if "duplicate column" not in str(exc):
                 raise
+
+
+def _migrate(conn):
+    _add_columns(conn, "files", _ADDED)
+    _add_columns(conn, "videos", _ADDED_VIDEOS)
     conn.execute("CREATE INDEX IF NOT EXISTS files_blur ON files (status, kept, category, sharpness)")
     conn.execute("CREATE INDEX IF NOT EXISTS files_blur_verdict ON files (status, kept, category, blurry)")
     conn.execute("CREATE INDEX IF NOT EXISTS files_clutter ON files (status, kept, category, clutter)")
@@ -259,6 +289,7 @@ def _migrate(conn):
     conn.execute("CREATE INDEX IF NOT EXISTS files_unembedded ON files (id) WHERE embedding IS NULL")
     conn.execute("CREATE INDEX IF NOT EXISTS files_unfaced ON files (id) WHERE face_scan IS NULL")
     conn.execute("CREATE INDEX IF NOT EXISTS files_embed_unlinked ON files (id) WHERE embed_linked=0")
+    conn.execute("CREATE INDEX IF NOT EXISTS files_untaken ON files (id) WHERE taken IS NULL")
 
 
 @contextmanager

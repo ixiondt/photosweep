@@ -9,6 +9,7 @@ is read-only precisely so that cannot happen by accident.
 The guest resolves the Nextcloud name to its LAN address through /etc/hosts, so
 the TLS certificate still matches and nothing leaves the LAN.
 """
+import os
 from urllib.parse import quote
 
 import httpx
@@ -54,3 +55,30 @@ def delete(c, base, user, prefix, rel):
     if resp.status_code == 404:
         return "gone"
     return f"error:{resp.status_code}"
+
+
+def make_folders(c, base, user, folder):
+    """MKCOL each level of `folder` (a path under the user's files). An
+    existing level answers 405, which is fine. Raises on anything else."""
+    parts = [p for p in folder.split("/") if p]
+    for i in range(1, len(parts) + 1):
+        url = dav_url(base, user, "", "/".join(parts[:i]))
+        resp = c.request("MKCOL", url)
+        if resp.status_code not in (201, 405):
+            raise RuntimeError(f"MKCOL answered {resp.status_code}")
+
+
+def upload(c, base, user, folder, rel, local):
+    """PUT the file at `local` to `folder`/`rel` under the user's files,
+    replacing any file already there (Nextcloud keeps the old one as a
+    version). Returns the HTTP status; 201 or 204 is success."""
+    size = os.path.getsize(local)
+
+    def chunks():
+        with open(local, "rb") as f:
+            while chunk := f.read(1 << 20):
+                yield chunk
+    resp = c.put(dav_url(base, user, folder, rel), content=chunks(),
+                 headers={"Content-Length": str(size)},
+                 timeout=httpx.Timeout(30.0, read=300.0, write=300.0))
+    return resp.status_code

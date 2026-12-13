@@ -58,6 +58,11 @@ in writing.
   lists those of five seconds or less, shortest first: accidental taps, pocket
   recordings and the moving half of iPhone Live Photos. Click one to play it,
   then keep it or select it to delete: [Videos](#videos).
+- **Makes compilations, if you ask it to.** Off by default. Short videos with
+  music, made from the photos it already judged worth keeping: trips and
+  busy days, this date in earlier years, each month and year, and each person
+  you named. Saved into your Nextcloud, so they show in the photo apps there:
+  [Compilations](#compilations).
 - **Narrows a big tab.** Every tab but Duplicates filters by year, from a
   folder named for the year (`2024/`), else a date in the file name, else the
   EXIF capture date; and by source (camera, no camera, messaging apps). Blurry
@@ -513,6 +518,67 @@ says so and nothing else changes.
   the player, `K` keeps, `X` selects to delete, the arrows move.
 
 `VIDEOS=0` turns the tab off.
+
+## Compilations
+
+Off unless `COMPILE=yes`. A nightly job (`python -m photosweep.compile`, run
+it from a timer or cron) makes short videos with music, the kind phone photo
+services make, and uploads them over WebDAV to `COMPILE_DIR` in your
+Nextcloud. Nothing leaves your network and no model is asked anything: the
+pictures are chosen from what the sweep already knows.
+
+| kind | what it is | made |
+|---|---|---|
+| Events | a run of busy days (at least 10 good photos a day and three times that year's usual day), found by date alone, so a trip with no location data is still found | two days after it ends |
+| On this day | today's date in earlier years, a year at a time | each night, for that day; again a year later |
+| Months, Years | the best of each month and each year, with the month names as chapters | once the month or year is over |
+| People | one named person (see [People](#people)) across the years | again when their photos change, at most monthly |
+
+- **Which pictures.** Photos only (not clutter, not blurry, unless you pressed
+  Keep), at least 600 px on the short side. Each gets a score: Keep, named
+  people, sharpness, a camera, sane exposure; messaging forwards count
+  against it. No two picks are duplicates or look-alikes (the Duplicates
+  tab's pairs) or taken within 20 seconds of each other, and the picks are
+  shared out over the days so one busy afternoon cannot fill the video.
+  Events and months also take up to four short clips from your videos,
+  muted under the music.
+- **How it looks.** Each picture is shown for about three seconds with a slow
+  zoom, towards a face when it has one (the named person's, in a People
+  video), with crossfades between them and a title over the first. A picture
+  that would lose too much to a 16:9 crop is shown whole over a blurred copy
+  of itself. An HDR clip (an iPhone's HLG) is tone-mapped, so it does not
+  look grey beside the photos.
+- **Music.** Your own tracks first: put audio files in `COMPILE_MUSIC_DIR`
+  and they are copied on the next run. Without any, a starter set of sixteen
+  public-domain tracks (FreePD, pinned by checksum, `fetch_music.py`) plays,
+  bright ones under events and months and warm ones under the rest. Each track's tempo is
+  measured, and the pictures change on the beat. Tracks are taken in turn,
+  least used first.
+- **Dates.** Each video's creation time is set to the day it is about, so a
+  timeline shows it among its own photos. Capture times come from the file
+  name, else the EXIF, else the folders (`YYYY/MM`).
+- **Inside the library.** Point `COMPILE_DIR` inside `NC_PREFIX` (for example
+  `Photos/Compilations`) when your photo app shows only that folder; the
+  sweep then skips it, so the videos are never swept themselves.
+- **Cost.** About real time on two CPU cores: a one-minute video takes about a
+  minute, and is about 20 MB. `COMPILE_PER_RUN` (6) caps a night's work; the
+  first run's back catalogue arrives newest first over the following nights.
+- **Memory stays flat.** The crossfades are encoded as separate short pieces
+  of at most two inputs each, then joined by stream copy. A single ffmpeg graph
+  crossfading every slide at once decodes them all together and queues their
+  frames: about 80 MB a slide, so a year's video would not fit in 2 GB.
+- **Never deletes.** A video made again replaces the file of the same name,
+  which Nextcloud keeps as a version. Every video made is an audit row.
+
+```sh
+python -m photosweep.compile --dry-run         # what would be made, by kind
+python -m photosweep.compile --key otd:12-13   # make one now
+```
+
+Settings: `COMPILE_DIR` (`Compilations`), `COMPILE_MUSIC_DIR`
+(`Compilations/Music`), `COMPILE_KINDS` (`otd,event,month,year,person`),
+`COMPILE_PER_RUN`, `COMPILE_RUN_MINUTES` (120), `COMPILE_HEIGHT` (1080),
+`COMPILE_SLIDE_S` (3), `COMPILE_TZ` (the zone a video's UTC time is read in).
 
 ## Limits
 
