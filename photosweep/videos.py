@@ -6,12 +6,13 @@ They live in their own table (db.SCHEMA `videos`), never in `files`: every
 photo stage (fingerprint, label, duplicates, faces, retrain) reads `files`,
 and none of them knows what to do with a video.
 
-Three steps, all run from the scanner's loop in small batches so Pause and a
+Four steps, all run from the scanner's loop in small batches so Pause and a
 stop are honoured between them:
 
     walk     list the library's videos; notice new, gone and returned ones
     probe    ffprobe each new one: length, size as shown, codec, sound, year
     poster   ffmpeg one still from the middle of each short one
+    copies   fingerprint the videos that may be copies of each other (vidcopies.py)
 
 A video beside a still of the same name in the same folder (IMG_0001.HEIC and
 IMG_0001.MOV) is the motion half of an iPhone Live Photo. It is listed, marked
@@ -310,7 +311,8 @@ def step(conn):
     if not enabled() or time.monotonic() < _resume_at:
         return 0
     try:
-        return probe_batch(conn) or poster_batch(conn)
+        from . import vidcopies  # it imports this module
+        return probe_batch(conn) or poster_batch(conn) or vidcopies.print_batch(conn)
     except ToolsMissing as exc:
         _tools = False
         log.error("videos off: %s disappeared", exc)
@@ -330,4 +332,6 @@ def summary(conn):
     n = conn.execute("SELECT count(*) FROM videos WHERE status='done' AND kept=0 AND duration <= ?",
                      (config.VIDEO_MAX_S,)).fetchone()[0]
     pending = conn.execute("SELECT count(*) FROM videos WHERE status='pending'").fetchone()[0]
-    return {"enabled": True, "tools": available(), "maxS": config.VIDEO_MAX_S, "count": n, "pending": pending}
+    from . import vidcopies
+    return {"enabled": True, "tools": available(), "maxS": config.VIDEO_MAX_S, "count": n, "pending": pending,
+            "copies": vidcopies.summary(conn)}

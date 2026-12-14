@@ -8,7 +8,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse
 from starlette.concurrency import run_in_threadpool
 
-from . import clips, config, db, videos
+from . import clips, config, db, vidcopies, videos
 from . import years as _years
 from .gate import api_error, conn, ids_from, mutation, operator
 from .writes import DELETE_MAX, _delete_batch
@@ -68,6 +68,38 @@ def list_videos(request: Request, offset: int = 0, limit: int = 120, max_s: str 
             "years": years, "maxS": config.VIDEO_MAX_S, "cut": cut}
 
 
+GROUPS_MAX = 100
+ITEM = ("id", "rel", "size", "duration", "width", "height", "audio", "year", "kept", "poster")
+
+
+def _item(row):
+    return {**{k: row[k] for k in ITEM}, "live_of": None}
+
+
+@router.get("/api/videos/copies")
+def copies(request: Request, offset: int = 0, limit: int = 40):
+    """Groups of copies of one clip, best copy first, most to free first."""
+    operator(request)
+    if not config.VIDEOS:
+        raise HTTPException(status_code=404, detail="videos are turned off")
+    limit = max(1, min(int(limit), GROUPS_MAX))
+    offset = max(0, int(offset))
+    all_groups = vidcopies.groups(conn())
+    page = [{"best": _item(g["best"]), "extras": [_item(x) for x in g["extras"]],
+             "kept": [_item(x) for x in g["kept"]]} for g in all_groups[offset:offset + limit]]
+    return {"groups": page, "total": len(all_groups), "offset": offset,
+            "extras": len(vidcopies.extras(all_groups)),
+            "bytes": sum(x["size"] for g in all_groups for x in g["extras"])}
+
+
+@router.get("/api/videos/copies/extras")
+def copy_extras(request: Request):
+    """The ids Select all extras takes: every extra of every group, loaded or not."""
+    operator(request)
+    ids = vidcopies.extras(vidcopies.groups(conn()))
+    return {"ids": ids, "count": len(ids)}
+
+
 def _video(video_id):
     r = conn().execute("SELECT id, rel, status, vcodec, pix_fmt, audio FROM videos WHERE id=?",
                        (video_id,)).fetchone()
@@ -118,15 +150,32 @@ async def keep(request: Request):
 
 @router.post("/api/videos/delete")
 async def delete(request: Request):
-    """To the Nextcloud trash, one at a time, as photos go (writes._delete_batch)."""
+    """To the Nextcloud trash, one at a time, as photos go (writes._delete_batch).
+    With kind "copies" (the Copies view) the server, not the page, decides what
+    may go: the groups are rebuilt now and any id that is not currently an
+    extra (a best copy, something kept, a video no longer in a group) is
+    skipped and reported, never deleted. A group cannot lose its best copy
+    through the Copies view, whatever the page sends."""
     who, body = await mutation(request)
     ids = ids_from(body, DELETE_MAX)
     password = config.read_secret(config.NC_SECRET_FILE)
     if not password or not config.nextcloud_configured():
         return api_error(409, "NEXTCLOUD_NOT_CONFIGURED", "Save a Nextcloud app password first.")
-    res = await run_in_threadpool(_delete_batch, who, ids, password, "videos")
+    kind = body.get("kind", "videos")
+    if kind not in ("videos", "copies"):
+        return api_error(400, "BAD_REQUEST", "kind must be videos or copies.")
+    skipped = []
+    if kind == "copies":
+        allowed = set(vidcopies.extras(vidcopies.groups(conn())))
+        skipped = [i for i in ids if i not in allowed]
+        ids = [i for i in ids if i in allowed]
+        c = conn()
+        with db.immediate(c):
+            db.audit(c, who, "video-delete-copies", {"asked": len(ids) + len(skipped), "skipped": skipped})
+    res = (await run_in_threadpool(_delete_batch, who, ids, password, "videos")) if ids else \
+        {"deleted": 0, "gone": 0, "failed": 0, "failedIds": []}
     failed = set(res["failedIds"])
     for i in ids:
         if i not in failed:
             clips.drop(i)  # the playable copy of a deleted video is not kept
-    return res
+    return {**res, "skipped": len(skipped), "skippedIds": skipped}

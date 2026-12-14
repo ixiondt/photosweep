@@ -11,7 +11,7 @@ const Videos = (() => {
   const PLAY_SVG = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M6 4.5v11l9-5.5z" fill="currentColor"/></svg>';
   const v = {
     items: [], total: 0, done: false, loading: false, pending: null, gen: 0,
-    cut: null, kind: "all", kept: 0, year: "all",
+    mode: "short", groups: 0, cut: null, kind: "all", kept: 0, year: "all",
     selected: new Set(), anchor: null, index: -1, built: false, observer: null,
   };
   const root = () => $("videos");
@@ -31,11 +31,13 @@ const Videos = (() => {
     v.built = true;
     const bar = el("div", "videos-controls");
     bar.append(
+      seg("vid-mode", "View", [["short", "Short clips"], ["copies", "Copies"]]),
       seg("vid-len", "Length", []),
       seg("vid-kind", "Which clips", [["all", "All"], ["live", "Live Photo clips"], ["clip", "Other clips"]]),
       seg("vid-show", "Show", [["0", "To review"], ["1", "Kept"]]),
     );
     const pick = el("label", "pick");
+    pick.id = "vid-year-pick";
     const sr = el("span", "sr-only", "Year");
     const sel = el("select");
     sel.id = "vid-year";
@@ -64,6 +66,7 @@ const Videos = (() => {
     $("vid-kind").addEventListener("click", (e) => pickSeg(e, "kind"));
     $("vid-show").addEventListener("click", (e) => pickSeg(e, "kept"));
     $("vid-len").addEventListener("click", (e) => pickSeg(e, "cut"));
+    $("vid-mode").addEventListener("click", (e) => pickSeg(e, "mode"));
     v.observer = new IntersectionObserver((es) => { if (es.some((x) => x.isIntersecting)) load(); },
       { rootMargin: "600px" });
     v.observer.observe(sentinel);
@@ -105,10 +108,13 @@ const Videos = (() => {
     const b = e.target.closest("button");
     if (!b) return;
     v[key] = key === "kept" ? Number(b.dataset.value) : key === "cut" ? Number(b.dataset.value) : b.dataset.value;
+    if (key === "mode") v.kept = 0;  // Copies has no Kept view: Keep there always keeps
     reset();
   }
   function pressSegs() {
-    const on = { "vid-kind": v.kind, "vid-show": String(v.kept), "vid-len": String(v.cut) };
+    const on = { "vid-kind": v.kind, "vid-show": String(v.kept), "vid-len": String(v.cut), "vid-mode": v.mode };
+    // the length, kind, kept and year choices belong to Short clips only
+    for (const id of ["vid-len", "vid-kind", "vid-show", "vid-year-pick"]) $(id).hidden = v.mode === "copies";
     for (const [id, value] of Object.entries(on)) {
       for (const b of $(id).querySelectorAll("button")) b.setAttribute("aria-pressed", String(b.dataset.value === value));
     }
@@ -126,6 +132,7 @@ const Videos = (() => {
     v.items = [];
     v.total = 0;
     v.done = false;
+    v.groups = 0;
     v.selected.clear();
     v.anchor = null;
     $("vid-grid").replaceChildren();
@@ -133,6 +140,7 @@ const Videos = (() => {
     pressSegs();
     syncBar();
     renderAll();
+    renderStatus();
     load();
   }
 
@@ -146,6 +154,7 @@ const Videos = (() => {
   }
 
   async function fetchPage(gen) {
+    if (v.mode === "copies") return fetchGroups(gen);
     try {
       const q = new URLSearchParams({ offset: v.items.length, limit: PAGE, kind: v.kind, kept: v.kept, year: v.year, max_s: v.cut });
       const data = await api(`/api/videos?${q}`);
@@ -154,7 +163,7 @@ const Videos = (() => {
       v.items.push(...data.items);
       v.total = data.total;
       v.done = data.items.length < PAGE;
-      $("vid-grid").append(...data.items.map((item, i) => tile(item, start + i)));
+      $("vid-grid").append(...nodes(start));
       renderCounts(data);
       renderEmpty();
       renderAll();
@@ -179,10 +188,51 @@ const Videos = (() => {
     sel.value = v.year;
   }
 
+  async function fetchGroups(gen) {
+    try {
+      const q = new URLSearchParams({ offset: v.groups, limit: VCopies.GROUPS });
+      const data = await api(`/api/videos/copies?${q}`);
+      if (gen !== v.gen) return;
+      const start = v.items.length;
+      v.items.push(...VCopies.flatten(data.groups, v.groups));
+      v.groups += data.groups.length;
+      v.total = data.extras;
+      v.done = data.groups.length < VCopies.GROUPS;
+      $("vid-grid").append(...nodes(start));
+      renderEmpty();
+      renderAll();
+    } catch (err) {
+      if (gen === v.gen) toast(`Could not load copies: ${err.message}`);
+    } finally {
+      if (gen === v.gen) v.loading = false;
+    }
+  }
+
+  // The tiles from `start` on, with a heading before each group in Copies.
+  function nodes(start) {
+    const out = [];
+    for (let i = start; i < v.items.length; i++) {
+      const item = v.items[i];
+      if (v.mode === "copies" && (i === 0 || v.items[i - 1].group !== item.group)) out.push(VCopies.head(item, secs));
+      out.push(tile(item, i));
+    }
+    return out;
+  }
+
   function renderAll() {
     const b = $("vid-all");
     b.hidden = v.total === 0;
-    b.textContent = `Select all ${fmt(v.total)}`;
+    b.textContent = v.mode === "copies" ? `Select all ${fmt(v.total)} extras` : `Select all ${fmt(v.total)}`;
+  }
+
+  // Copies: every extra of every group, loaded or not, as the server counts them.
+  async function selectExtras() {
+    const data = await api("/api/videos/copies/extras");
+    v.selected = new Set(data.ids);
+    v.items.forEach((item, i) => setSel(i, v.selected.has(item.id)));
+    v.anchor = null;
+    syncBar();
+    toast(`Selected ${fmt(data.count)} extra ${data.count === 1 ? "copy" : "copies"}. Each group keeps its best copy.`);
   }
 
   // Loads the pages not yet shown, then selects every clip in the list.
@@ -192,6 +242,7 @@ const Videos = (() => {
     b.disabled = true;
     b.textContent = "Selecting…";
     try {
+      if (v.mode === "copies") { await selectExtras(); return; }
       while (!v.done && gen === v.gen) {
         const before = v.items.length;
         await load();
@@ -213,7 +264,8 @@ const Videos = (() => {
   function renderStatus() {
     const s = info();
     let line = "";
-    if (s.tools === false) line = "ffmpeg is not installed on the server, so videos cannot be measured or played. Install it and restart the scan.";
+    if (v.mode === "copies" && s.tools !== false) line = VCopies.status(s.copies);
+    else if (s.tools === false) line = "ffmpeg is not installed on the server, so videos cannot be measured or played. Install it and restart the scan.";
     else if (s.pending) line = `Measuring videos: ${fmt(s.pending)} still to look at. Short ones appear here as they are measured.`;
     $("vid-status").textContent = line;
     $("vid-status").hidden = !line;
@@ -223,6 +275,13 @@ const Videos = (() => {
     const none = v.items.length === 0;
     $("vid-empty").hidden = !none;
     if (!none) return;
+    if (v.mode === "copies") {
+      const looking = VCopies.status(info().copies);
+      $("vid-empty").replaceChildren(el("p", "empty-title", "No copies found"),
+        el("p", "empty-body", looking ? "Still comparing videos; groups appear here as they are found."
+          : "No video here is another one kept twice."));
+      return;
+    }
     $("vid-empty").replaceChildren(
       el("p", "empty-title", v.kept ? "No kept videos" : "No short videos here"),
       el("p", "empty-body", v.kept ? "Videos you keep are listed here, and never come back to review."
@@ -248,6 +307,9 @@ const Videos = (() => {
     }
     const badge = el("span", "badge", secs(item.duration));
     if (item.live_of) badge.append(el("span", "hint", "Live"));
+    const role = VCopies.badge(item);
+    if (role) badge.append(el("span", "hint", role));
+    if (item.role && item.width) badge.append(el("span", "hint", `${item.width}×${item.height}`));
     const play = el("span", "vid-play");
     play.innerHTML = PLAY_SVG;
     hit.append(el("span", "scrim"), play, badge);
@@ -259,7 +321,8 @@ const Videos = (() => {
     check.setAttribute("aria-pressed", "false");
     check.innerHTML = CHECK_SVG;
     check.addEventListener("click", (e) => onCheck(index, e.shiftKey));
-    li.append(hit, check);
+    li.append(hit);
+    if (selectable(item)) li.append(check);
     if (v.selected.has(item.id)) mark(li, true);
     return li;
   }
@@ -267,16 +330,21 @@ const Videos = (() => {
   // ----------------------------------------------------------- selection ---
   function mark(li, on) {
     li.classList.toggle("selected", on);
-    li.querySelector(".check").setAttribute("aria-pressed", String(on));
+    const check = li.querySelector(".check");
+    if (check) check.setAttribute("aria-pressed", String(on));
   }
+  // In Copies only an extra can be picked: never a group's best copy, never one kept.
+  function selectable(item) { return !item.role || item.role === "extra"; }
+
   function setSel(index, on) {
     const item = v.items[index];
-    if (!item) return;
+    if (!item || !selectable(item)) return;
     if (on) v.selected.add(item.id); else v.selected.delete(item.id);
     const li = $("vid-grid").querySelector(`[data-id="${item.id}"]`);
     if (li) mark(li, on);
   }
   function onCheck(index, shift) {
+    if (!selectable(v.items[index])) return;
     const on = !v.selected.has(v.items[index].id);
     if (shift && v.anchor != null) {
       const [a, b] = [Math.min(v.anchor, index), Math.max(v.anchor, index)];
@@ -302,13 +370,15 @@ const Videos = (() => {
   }
 
   function removeIds(ids) {
+    // Copies: a group left with no extras is finished and the server's groups
+    // move up, so the list is fetched again rather than patched
+    if (v.mode === "copies") { reset(); refreshSummary(); return; }
     const gone = new Set(ids);
     const current = v.items[v.index];
     v.items = v.items.filter((x) => !gone.has(x.id));
     v.total = Math.max(0, v.total - ids.length);
     for (const id of ids) v.selected.delete(id);
-    const grid = $("vid-grid");
-    grid.replaceChildren(...v.items.map((item, i) => tile(item, i)));
+    $("vid-grid").replaceChildren(...nodes(0));
     if (current && !gone.has(current.id)) v.index = v.items.indexOf(current);
     v.anchor = null;
     syncBar();
@@ -356,15 +426,17 @@ const Videos = (() => {
     const ids = Array.from(v.selected);
     const done = [];
     let failed = 0;
+    let skipped = 0;
     try {
       // The server takes DELETE_CHUNK at a time; each chunk is its own request,
       // so what went before a failed one is already gone and is counted.
       for (let i = 0; i < ids.length; i += DELETE_CHUNK) {
         if (ids.length > DELETE_CHUNK) ok.textContent = `Deleting… ${fmt(i)} of ${fmt(ids.length)}`;
         const chunk = ids.slice(i, i + DELETE_CHUNK);
-        const res = await api("/api/videos/delete", { ids: chunk });
-        const bad = new Set(res.failedIds);
+        const res = await api("/api/videos/delete", v.mode === "copies" ? { ids: chunk, kind: "copies" } : { ids: chunk });
+        const bad = new Set([...res.failedIds, ...(res.skippedIds || [])]);
         failed += res.failed;
+        skipped += res.skipped || 0;
         done.push(...chunk.filter((id) => !bad.has(id)));
       }
     } catch (err) {
@@ -376,8 +448,9 @@ const Videos = (() => {
       $("vconfirm").close();
     }
     if (done.length) removeIds(done);
-    if (done.length || failed) {
-      toast(`Moved ${fmt(done.length)} to Deleted files.${failed ? ` ${fmt(failed)} could not be deleted and are still selected.` : ""}`);
+    if (done.length || failed || skipped) {
+      toast(`Moved ${fmt(done.length)} to Deleted files.${failed ? ` ${fmt(failed)} could not be deleted.` : ""}`
+        + `${skipped ? ` ${fmt(skipped)} left alone: no longer an extra copy.` : ""}`);
     }
     if ($("vplayer").open) { if (v.items.length) showCurrent(); else $("vplayer").close(); }
     refreshSummary();
@@ -406,10 +479,12 @@ const Videos = (() => {
     rows.push(["File size", fmtBytes(item.size)], ["Sound", item.audio ? "yes" : "none"]);
     if (item.year) rows.push(["Year", String(item.year)]);
     if (item.live_of) rows.push(["Photo", baseName(item.live_of)]);
+    if (item.role) rows.push(["Copy", item.role === "best" ? "the best of this group: it stays" : item.role === "kept" ? "kept" : "an extra copy"]);
     $("vp-meta").replaceChildren(...rows.flatMap(([k, val]) => [el("dt", null, k), el("dd", null, val)]));
     const on = v.selected.has(item.id);
     $("vp-select").setAttribute("aria-pressed", String(on));
     $("vp-select").textContent = on ? "Selected to delete" : "Select to delete";
+    $("vp-select").disabled = !selectable(item);
     $("vp-keep").textContent = v.kept ? "Un-keep" : "Keep";
     $("vp-prev").disabled = v.index <= 0;
     $("vp-next").disabled = v.index >= v.items.length - 1;
@@ -434,7 +509,7 @@ const Videos = (() => {
 
   function toggleCurrent() {
     const item = v.items[v.index];
-    if (!item) return;
+    if (!item || !selectable(item)) return;
     setSel(v.index, !v.selected.has(item.id));
     v.anchor = v.index;
     syncBar();
@@ -471,6 +546,7 @@ const Videos = (() => {
     root().hidden = false;
     if (v.cut == null) v.cut = info().maxS || 5;
     fillSeg($("vid-len"), lengths());
+    fillSeg($("vid-mode"), [["short", "Short clips"], ["copies", VCopies.label(info().copies)]]);
     if (!lengths().some(([value]) => Number(value) === v.cut)) v.cut = info().maxS || 5;
     renderStatus();
     reset();

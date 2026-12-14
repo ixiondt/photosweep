@@ -297,6 +297,11 @@ dialog::backdrop { background: rgb(0 0 0 / 0.72); }
 .videos[hidden] { display: none; }
 .videos > .grid { max-width: none; margin: 0; padding: 0; }
 .videos-controls { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-sm); }
+.videos-controls > [hidden] { display: none; }
+/* Copies: a line over each group, like Duplicates' .dup-head, across the grid */
+.vgroup-head { grid-column: 1 / -1; color: var(--muted); font-size: var(--fs-sm); font-variant-numeric: tabular-nums;
+  padding-top: var(--space-md); border-top: 1px solid var(--border); }
+.vgroup-head:first-child { padding-top: 0; border-top: 0; }
 .videos .people-status[hidden] { display: none; }
 button.check { padding: 0; cursor: pointer; color: inherit; }
 button.check::before { content: ""; position: absolute; inset: -8px; }

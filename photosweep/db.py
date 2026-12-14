@@ -258,6 +258,9 @@ _ADDED = [
 # The same for videos, added after their table's first deploy.
 _ADDED_VIDEOS = [
     ("taken", "TEXT"),
+    # vidcopies.py: five frame prints, or '' when no frame could be read;
+    # NULL = not printed (only videos with a possible copy are)
+    ("vprint", "TEXT"),
 ]
 
 
