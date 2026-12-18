@@ -81,10 +81,11 @@ const People = (() => {
 
   function syncSummary(d) {
     if (!d || d.matched == null) return "";
-    const named = (d.new_clusters ?? d.clusters_created ?? 0) + (d.reuse_clusters ?? 0);
     return `${plural(d.matched, "named face matches", "named faces match")} a face Nextcloud found; `
-      + `${plural(named, "person", "people")} will appear in Nextcloud Photos. `
-      + `${fmt(d.unmatched)} named here weren't detected by Nextcloud and can't be sent.`;
+      + `${plural(d.changes ?? 0, "of them changes", "of them change")} person in Nextcloud and `
+      + `${plural(d.new_clusters ?? 0, "new person is", "new people are")} created there. `
+      + `${fmt(d.unmatched)} named here weren't detected by Nextcloud and can't be sent.`
+      + (d.max_changes != null ? ` The host allows ${fmt(d.max_changes)} changes and ${fmt(d.max_new_clusters)} new people per sync.` : "");
   }
 
   function renderSync() {
@@ -111,6 +112,8 @@ const People = (() => {
       p.textContent = "Send the names you've set here to Nextcloud Photos → People.";
     }
     const go = button("btn-secondary", "Preview sync", () => act(go, async () => {
+      const old = sec.querySelector(".rsync-preview");
+      if (old) old.remove();   // a failed preview must not leave an older one to confirm
       const d = await api("/api/people/recognize-sync", { action: "preview" });
       showPreview(sec, d);
     }));
@@ -123,8 +126,16 @@ const People = (() => {
     if (old) old.remove();
     const box = el("div", "rsync-preview");
     box.append(el("p", "people-status", syncSummary(d)));
+    if (!d.matched) {
+      box.append(el("p", "people-status", "Nothing to sync."));
+      sec.append(box);
+      return;
+    }
+    box.append(el("p", "people-status",
+      "Nothing changes in Nextcloud until you press Sync now. One preview allows one sync, within 50 minutes."));
     const run = button("btn-primary", "Sync now", () => act(run, async () => {
-      await api("/api/people/recognize-sync", { action: "sync" });
+      box.remove();   // one preview, one sync: a refusal below means preview again
+      await api("/api/people/recognize-sync", { action: "sync", map_sha256: d.map_sha256 });
       rsync = { enabled: true, running: true };
       renderSync();
       pollSync();
@@ -144,7 +155,7 @@ const People = (() => {
         if (!r.running) {
           renderSync();
           await loadHome();
-          toast(r.error ? `Sync failed: ${r.error}` : "Names synced to Nextcloud Photos.");
+          toast(r.error ? `Not synced: ${r.error}` : "Names synced to Nextcloud Photos.");
           return;
         }
       }
