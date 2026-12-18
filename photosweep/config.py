@@ -61,7 +61,14 @@ EXPOSE_BRIGHT_SHARE = float(_env("EXPOSE_BRIGHT_SHARE", "0.25"))
 AUTO_RETRAIN = _env("AUTO_RETRAIN", "1").strip() != "0"
 RETRAIN_MIN_NEW = int(_env("RETRAIN_MIN_NEW", "200"))
 RETRAIN_EVERY_S = int(_env("RETRAIN_EVERY_S", str(24 * 3600)))
-RETRAIN_TIMEOUT_S = int(_env("RETRAIN_TIMEOUT_S", "3600"))
+# The training is numpy matrix work. Its BLAS pool is capped at
+# RETRAIN_THREADS (default: two, or one on a one-core box): an uncapped pool
+# on a busy many-core host can spin for the whole timeout on what takes
+# seconds single-threaded, and the scanner labels nothing meanwhile. Training
+# took under two minutes for 37,500 pictures on two cores, so RETRAIN_TIMEOUT_S
+# (default 15 minutes) gives up long before an hour of no labelling.
+RETRAIN_THREADS = max(1, int(_env("RETRAIN_THREADS", str(min(2, os.cpu_count() or 1)))))
+RETRAIN_TIMEOUT_S = int(_env("RETRAIN_TIMEOUT_S", "900"))
 # People (faces.py): find faces, group them, let the owner name them. It runs as
 # its own process (python -m photosweep.faces) with its own models, and only
 # when FACES (below) is exactly "yes": a face embedding is biometric data.

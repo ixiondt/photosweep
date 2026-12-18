@@ -118,8 +118,11 @@ def run(conn, stopping):
         cmd = [nice, "-n", "10", *cmd]
     log.info("retrain started heads_in_use=%s", current)
     started = time.monotonic()
+    threads = str(config.RETRAIN_THREADS)
+    env = {**os.environ, "OPENBLAS_NUM_THREADS": threads, "OMP_NUM_THREADS": threads,
+           "MKL_NUM_THREADS": threads}
     with tempfile.TemporaryFile() as err:
-        proc = subprocess.Popen(cmd, cwd=_APP_DIR, stdout=subprocess.DEVNULL, stderr=err)
+        proc = subprocess.Popen(cmd, cwd=_APP_DIR, env=env, stdout=subprocess.DEVNULL, stderr=err)
         while proc.poll() is None:
             if stopping() or time.monotonic() - started > config.RETRAIN_TIMEOUT_S:
                 proc.terminate()
@@ -129,9 +132,14 @@ def run(conn, stopping):
                     proc.kill()
                     proc.wait()
                 _remove(cand, verdict_path)
-                why = "stopping" if stopping() else "timed out"
-                log.warning("retrain abandoned (%s); the heads in use stay", why)
-                _record(conn, "abandoned", reasons=[why])
+                if stopping():
+                    log.warning("retrain abandoned (stopping); the heads in use stay")
+                    _record(conn, "abandoned", reasons=["stopping"])
+                else:
+                    why = f"timed out after {config.RETRAIN_TIMEOUT_S}s"
+                    log.error("retrain %s threads=%s; the heads in use stay. Raise RETRAIN_TIMEOUT_S "
+                              "or check the host's load", why, threads)
+                    _record(conn, "failed", reasons=[why])
                 return False
             time.sleep(2)
         err.seek(0)

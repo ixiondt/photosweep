@@ -229,6 +229,39 @@ def test_stopping_abandons_the_training(loop):
     assert json.loads(db.get_setting(conn, retrain.LAST))["outcome"] == "abandoned"
 
 
+def test_the_training_runs_with_its_blas_threads_capped(loop, monkeypatch):
+    """An uncapped BLAS pool on a busy many-core host spun for half an hour
+    on a training that takes seconds; the child gets RETRAIN_THREADS."""
+    seen = {}
+    real = retrain.subprocess.Popen
+
+    def spy(cmd, **kw):
+        seen.update(kw.get("env") or {})
+        return real(cmd, **kw)
+    monkeypatch.setattr(retrain.subprocess, "Popen", spy)
+    monkeypatch.setattr(config, "RETRAIN_THREADS", 2)
+    conn = separable_library(config.DB_PATH)
+    db.set_setting(conn, retrain.MARK, MARK)
+    assert retrain.run(conn, lambda: False) is True
+    assert (seen["OPENBLAS_NUM_THREADS"], seen["OMP_NUM_THREADS"], seen["MKL_NUM_THREADS"]) == ("2", "2", "2")
+    assert seen["PATH"] == os.environ["PATH"]  # the rest of the environment rides along
+
+
+def test_a_training_that_runs_too_long_is_stopped_and_recorded_as_failed(loop, monkeypatch):
+    monkeypatch.setattr(config, "RETRAIN_TIMEOUT_S", 0)
+    conn = separable_library(config.DB_PATH)
+    db.set_setting(conn, retrain.MARK, MARK)
+    old = loop.read_bytes()
+    assert retrain.run(conn, lambda: False) is False
+    assert loop.read_bytes() == old and not os.path.exists(str(loop) + ".candidate.npz")
+    last = json.loads(db.get_setting(conn, retrain.LAST))
+    assert last["outcome"] == "failed" and last["reasons"] == ["timed out after 0s"]
+
+
+def test_the_default_timeout_is_far_below_an_hour():
+    assert 0 < config.RETRAIN_TIMEOUT_S <= 15 * 60 and config.RETRAIN_THREADS >= 1
+
+
 def test_reload_heads_swaps_the_heads_and_keeps_the_model(loop, monkeypatch):
     class Session:
         def get_outputs(self):

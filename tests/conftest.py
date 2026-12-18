@@ -1,7 +1,15 @@
+import os
 import socket
 import sys
 
 import pytest
+
+# One BLAS thread for the whole run and every child it starts, set here so the
+# suite does not depend on the shell it is run from. Uncapped, the retrain
+# tests' training children spun for 30+ minutes on a busy many-core host on
+# work that takes seconds; set before anything imports numpy.
+for _name in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS", "RETRAIN_THREADS"):
+    os.environ[_name] = "1"
 
 
 def _clear_remote_cache():
