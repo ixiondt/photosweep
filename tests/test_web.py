@@ -169,6 +169,20 @@ def test_keep_then_audit(client):
     assert kept_at and kept_at[:10] == db.now()[:10]
 
 
+def test_a_trace_id_that_looks_like_one_is_kept(client):
+    r = client.get("/api/summary", headers=who({"X-Trace-Id": "abc-123_x.y"}))
+    assert r.headers["X-Trace-Id"] == "abc-123_x.y"
+
+
+@pytest.mark.parametrize("given", ['a"b', "x" * 65, "has space", "", "\u00e9t\u00e9"])
+def test_any_other_trace_id_is_replaced_with_a_fresh_one(client, given):
+    import uuid
+    r = client.get("/api/summary", headers={"X-Trace-Id": given.encode("utf-8")})  # no identity: the 401 envelope
+    trace = r.headers["X-Trace-Id"]
+    assert trace != given and str(uuid.UUID(trace)) == trace
+    assert r.status_code == 401 and r.json()["traceId"] == trace
+
+
 def test_delete_without_nextcloud_is_409(client):
     r = client.post("/api/delete", headers=who(WRITE), content='{"ids":[1]}')
     assert r.status_code == 409 and r.json()["code"] == "NEXTCLOUD_NOT_CONFIGURED"

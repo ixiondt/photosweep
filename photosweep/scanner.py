@@ -29,7 +29,7 @@ import httpx
 import numpy as np
 from PIL import Image
 
-from . import classifier, classify, config, db, dupes, exposure, imaging, neardupes, remote, retrain, videos, years
+from . import classifier, classify, config, db, dupes, exposure, imaging, logs, neardupes, remote, retrain, videos, years
 
 log = logging.getLogger("photosweep.scanner")
 _stop = False
@@ -823,8 +823,7 @@ def run(limit=None, sample=False, match=None):
 
 
 def main():
-    logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"),
-                        format='{"t":"%(asctime)s","lvl":"%(levelname)s","src":"%(name)s","msg":"%(message)s"}')
+    logs.setup()
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--limit", type=int, help="label this many, print a timing report, and exit")
     ap.add_argument("--sample", action="store_true", help="with --limit: pick at random, not in order")

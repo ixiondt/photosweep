@@ -4,6 +4,7 @@ share are in gate.py.
 """
 import logging
 import os
+import re
 import uuid
 from contextlib import asynccontextmanager
 
@@ -11,16 +12,24 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import config, db, people, reads, recognize, signin, video_routes, writes  # noqa: F401  (config: tests read web.config)
+from . import config, db, logs, people, reads, recognize, signin, video_routes, writes  # noqa: F401  (config: tests read web.config)
 from .gate import api_error, signed_in
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATIC = os.path.join(HERE, "static")
 
 log = logging.getLogger("photosweep.web")
-logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"),
-                    format='{"t":"%(asctime)s","lvl":"%(levelname)s","src":"%(name)s","msg":"%(message)s"}')
+logs.setup()
 
+# An incoming X-Trace-Id is used only if it looks like one; anything else (too
+# long, quotes, spaces) gets a fresh id, so a caller cannot put arbitrary text
+# into the response header, the error envelope and every log line.
+_TRACE_ID = re.compile(r"[A-Za-z0-9._-]{1,64}")
+
+
+def _trace_id(request):
+    given = request.headers.get("x-trace-id", "")
+    return given if _TRACE_ID.fullmatch(given) else str(uuid.uuid4())
 
 
 @asynccontextmanager
@@ -58,7 +67,7 @@ def _unhandled(request, exc):
 
 @app.middleware("http")
 async def _headers(request, call_next):
-    request.state.trace = request.headers.get("x-trace-id") or str(uuid.uuid4())
+    request.state.trace = _trace_id(request)
     resp = await call_next(request)
     resp.headers.update({
         "X-Frame-Options": "DENY",

@@ -25,7 +25,7 @@ import time
 
 import numpy as np
 
-from . import config, db, facegroup, facenet
+from . import config, db, facegroup, facenet, logs
 
 log = logging.getLogger("photosweep.faces")
 _stop = False
@@ -393,8 +393,7 @@ def run():
 
 
 def main():
-    logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"),
-                        format='{"t":"%(asctime)s","lvl":"%(levelname)s","src":"%(name)s","msg":"%(message)s"}')
+    logs.setup()
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--forget", action="store_true", help="delete every face, name and crop, and exit")
     if ap.parse_args().forget:
