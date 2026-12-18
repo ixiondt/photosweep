@@ -20,7 +20,7 @@ CREATE TABLE IF NOT EXISTS files (
     rel         TEXT NOT NULL UNIQUE,
     size        INTEGER NOT NULL,
     mtime       TEXT NOT NULL,
-    -- pending | done | error | gone (vanished from disk) | deleted (by us)
+    -- pending | done | error | gone (vanished from disk) | deleting | deleted (by us)
     status      TEXT NOT NULL DEFAULT 'pending',
     category    TEXT,
     confidence  INTEGER,
@@ -254,10 +254,20 @@ _ADDED = [
     # HH:MM:SS', 'YYYY-MM-DD', 'YYYY-MM' (the folder only) or '' (nothing);
     # NULL = not looked yet. Local time, as cameras record it.
     ("taken", "TEXT"),
+] + [
+    # writes._delete_batch: while a row is `deleting`, the status it had
+    # before (pending, done or error) and the process that claimed it
+    # (writes.CLAIM). They let writes.recover_deletes put back, after a
+    # restart, exactly what a killed batch left claimed, and never touch a
+    # claim this process is still working through. NULL otherwise.
+    ("delete_prev", "TEXT"),
+    ("delete_owner", "TEXT"),
 ]
 # The same for videos, added after their table's first deploy.
 _ADDED_VIDEOS = [
     ("taken", "TEXT"),
+    ("delete_prev", "TEXT"),   # as for files, above
+    ("delete_owner", "TEXT"),
     # vidcopies.py: five frame prints, or '' when no frame could be read;
     # NULL = not printed (only videos with a possible copy are)
     ("vprint", "TEXT"),

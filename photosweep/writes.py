@@ -3,6 +3,7 @@ Every one passes gate.mutation (operator, same origin, custom header, JSON)
 and writes an audit row in the same transaction as its change."""
 import logging
 import os
+import uuid
 
 from fastapi import APIRouter, HTTPException, Request
 from starlette.concurrency import run_in_threadpool
@@ -143,20 +144,30 @@ async def delete_extras(request: Request):
 # here, never taken from a request: the name goes into the SQL.
 DELETE_TABLES = {"files": "delete", "videos": "video-delete"}
 
+# What a claimed row goes back to when the claim noted nothing (a claim made
+# before delete_prev existed): its nearest live state, labelled or waiting.
+_UNCLAIMED = {"files": "CASE WHEN category IS NULL THEN 'pending' ELSE 'done' END",
+              "videos": "CASE WHEN duration IS NULL THEN 'pending' ELSE 'done' END"}
+
+# This process's mark on the rows it claims for a delete. A fresh one per
+# start, so recover_deletes can tell a claim a killed process left behind
+# from one this process is still working through. Every write that settles a
+# claim carries it in its WHERE, so a row another pass has settled is left.
+CLAIM = uuid.uuid4().hex
+
 
 def _delete_batch(who, ids, password, table="files"):
     action = DELETE_TABLES[table]
     c = conn()
     marks = ",".join("?" * len(ids))
     with db.immediate(c):
-        before = {r["id"]: r["status"] for r in c.execute(
-            f"SELECT id, status FROM {table} WHERE id IN ({marks})", ids)}
         claimed = c.execute(
             # Errors rows too: an empty (0-byte) or garbage file can only be cleared this way.
             # Pending too: a duplicate is found before it is labelled, or with no model at all.
-            f"UPDATE {table} SET status='deleting' WHERE status IN ('pending','done','error') AND id IN ({marks}) "
-            "RETURNING id, rel",
-            ids).fetchall()
+            # delete_prev keeps where each came from, on disk, so a restart can put it back.
+            f"UPDATE {table} SET status='deleting', delete_prev=status, delete_owner=? "
+            f"WHERE status IN ('pending','done','error') AND id IN ({marks}) RETURNING id, rel",
+            [CLAIM, *ids]).fetchall()
     results = {"deleted": 0, "gone": 0, "failed": 0}
     failed = []
     try:
@@ -168,8 +179,9 @@ def _delete_batch(who, ids, password, table="files"):
                     outcome = f"error:{type(exc).__name__}"
                 if outcome in ("deleted", "gone"):
                     with db.immediate(c):
-                        c.execute(f"UPDATE {table} SET status='deleted', deleted_at=? WHERE id=? AND status='deleting'",
-                                  (db.now(), r["id"]))
+                        c.execute(f"UPDATE {table} SET status='deleted', deleted_at=?, delete_prev=NULL, "
+                                  "delete_owner=NULL WHERE id=? AND status='deleting' AND delete_owner=?",
+                                  (db.now(), r["id"], CLAIM))
                         db.audit(c, who, action, {"id": r["id"], "rel": r["rel"], "outcome": outcome})
                     results[outcome] += 1
                 else:
@@ -180,8 +192,68 @@ def _delete_batch(who, ids, password, table="files"):
     finally:
         with db.immediate(c):
             # back to exactly where it came from: labelled, Errors, or still pending
-            c.executemany(f"UPDATE {table} SET status=? WHERE id=? AND status='deleting'",
-                          [(before[r["id"]], r["id"]) for r in claimed])
+            c.executemany(f"UPDATE {table} SET status=delete_prev, delete_prev=NULL, delete_owner=NULL "
+                          "WHERE id=? AND status='deleting' AND delete_owner=?",
+                          [(r["id"], CLAIM) for r in claimed])
     if failed:
         log.warning("delete failures n=%d first=%s", len(failed), failed[0])
     return {**results, "failedIds": [f["id"] for f in failed]}
+
+
+def _left_the_library(root, rel):
+    """True when `rel` is no longer in the library but its folder still is:
+    the trash took it. A missing folder proves nothing (a folder moved or
+    renamed), so that row goes back and the next walk decides."""
+    full = os.path.join(root, *rel.split("/"))
+    return os.path.isdir(os.path.dirname(full)) and not os.path.lexists(full)
+
+
+def recover_deletes(c):
+    """Settle every row a delete batch claimed and never finished: the process
+    was killed or restarted part-way, so its `finally` never ran. Left as
+    `deleting` such a row is in no tab, no duplicate group and no walk, for
+    good. Runs at web start-up (web.py), the only process that claims.
+
+    Each row is settled by what happened to it. Its file gone from the
+    library, with its folder and the mount still there, means Nextcloud took
+    it before the outcome was written: recorded `deleted`, as the batch would
+    have. Anything else (still on disk, folder gone, library not mounted) goes
+    back to exactly the status it had, so the owner sees it again; nothing is
+    called deleted on a guess. Claims this process holds are never touched,
+    and every write is fenced on the claim it read, so two processes starting
+    together settle each row once. Returns {"restored": n, "deleted": n}."""
+    root = config.PICS_ROOT
+    mounted = os.path.isdir(root) and bool(os.listdir(root))  # as scanner.walk refuses an empty mount
+    totals = {"restored": 0, "deleted": 0}
+    for table, action in DELETE_TABLES.items():
+        rows = c.execute(f"SELECT id, rel, delete_owner FROM {table} WHERE status='deleting' "
+                         "AND delete_owner IS NOT ?", (CLAIM,)).fetchall()
+        if not rows:
+            continue
+        gone = {r["id"] for r in rows if mounted and _left_the_library(root, r["rel"])}
+        restored, deleted = [], []
+        with db.immediate(c):
+            for r in rows:
+                fence = (r["id"], r["delete_owner"])
+                if r["id"] in gone:
+                    n = c.execute(f"UPDATE {table} SET status='deleted', deleted_at=?, delete_prev=NULL, "
+                                  "delete_owner=NULL WHERE id=? AND status='deleting' AND delete_owner IS ?",
+                                  (db.now(), *fence)).rowcount
+                    if n:
+                        db.audit(c, "recovery", action,
+                                 {"id": r["id"], "rel": r["rel"], "outcome": "gone", "recovered": True})
+                        deleted.append(r["id"])
+                else:
+                    n = c.execute(f"UPDATE {table} SET status=COALESCE(delete_prev, {_UNCLAIMED[table]}), "
+                                  "delete_prev=NULL, delete_owner=NULL "
+                                  "WHERE id=? AND status='deleting' AND delete_owner IS ?", fence).rowcount
+                    if n:
+                        restored.append(r["id"])
+            if restored or deleted:
+                db.audit(c, "recovery", "delete-recovered",
+                         {"table": table, "restored": restored, "deleted": deleted})
+        if restored or deleted:
+            log.warning("delete recovery table=%s restored=%d deleted=%d", table, len(restored), len(deleted))
+        totals["restored"] += len(restored)
+        totals["deleted"] += len(deleted)
+    return totals

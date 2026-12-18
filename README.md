@@ -71,7 +71,9 @@ in writing.
 - **Deletes safely.** The photo folder is mounted read-only. Deleting goes
   through Nextcloud's WebDAV API with an app password you can revoke, so files
   land in Deleted files and Nextcloud's index stays correct. Every action is
-  written to an append-only, hash-chained audit log.
+  written to an append-only, hash-chained audit log. A delete cut short by a
+  restart is settled at the next start: what the trash already took is
+  recorded deleted, everything else comes back where it was.
 - **Keeps up.** After the first pass it re-walks the folder every six hours and
   labels only new pictures. When a question is reworded, the photos it may
   change are asked again, those the classifier most disagrees with first, so

@@ -5,12 +5,13 @@ share are in gate.py.
 import logging
 import os
 import uuid
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import config, people, reads, recognize, signin, video_routes, writes  # noqa: F401  (config: tests read web.config)
+from . import config, db, people, reads, recognize, signin, video_routes, writes  # noqa: F401  (config: tests read web.config)
 from .gate import api_error, signed_in
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -20,7 +21,25 @@ log = logging.getLogger("photosweep.web")
 logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"),
                     format='{"t":"%(asctime)s","lvl":"%(levelname)s","src":"%(name)s","msg":"%(message)s"}')
 
-app = FastAPI(title="Photo sweep", docs_url=None, redoc_url=None, openapi_url=None)
+
+
+@asynccontextmanager
+async def _lifespan(_app):
+    """Before the first request: settle any delete a killed process left
+    half-done (writes.recover_deletes), so its photos show again. A failure
+    is logged, not fatal: the page still serves, and the next start retries."""
+    try:
+        c = db.connect(config.DB_PATH)
+        try:
+            writes.recover_deletes(c)
+        finally:
+            c.close()
+    except Exception as exc:
+        log.error("delete recovery failed err=%s", f"{type(exc).__name__}: {exc}")
+    yield
+
+
+app = FastAPI(title="Photo sweep", docs_url=None, redoc_url=None, openapi_url=None, lifespan=_lifespan)
 
 
 @app.exception_handler(HTTPException)
