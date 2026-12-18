@@ -53,6 +53,17 @@ title. Everyone else gets a new cluster named as in photosweep. Read the printed
 report: `matched`, `unmatched`, per-person target, and the median match IoU
 (expect ~0.8; a low median means the two detectors disagree — raise `--iou`).
 
+The map is written only in the form the host-side engine accepts, so the
+button and this manual path take the same file: ASCII, one
+`<detection id><TAB><title>` line each, sorted by bytes, LF endings, each id
+once, at most 50,000 lines, 500 distinct titles and 4 MiB. A title is 1-80
+characters of `A-Z a-z 0-9`, space, `.`, `_` and `-`, starting with a letter or
+digit. A name outside that (an apostrophe, an accent) stops the run with exit
+**65** and no map written; the message gives the entry's position in the match
+list, never the name. Rename the person, or map the name to an ASCII title with
+`--family`. The report printed to stdout stays under 64 KiB, its counts above
+the per-person table.
+
 ## 3. Back up, then apply (on the Nextcloud host)
 
 **Back up the two tables first — this is the undo:**
